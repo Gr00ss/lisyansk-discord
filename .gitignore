@@ -16,3 +16,7 @@ private/
 *.key
 *.pem
 .deploy.lock
+/minecraft-ops/.gradle/
+/minecraft-ops/.vscode/
+/minecraft-ops/build/
+/minecraft-ops/run/

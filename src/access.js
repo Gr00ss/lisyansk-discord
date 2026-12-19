@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DAY, InputError, PLAYER_ROLE, isStaff, password, playerName, uuid } from './identity.js';
+import { DAY, InputError, PLAYER_ROLE, isStaff, operatorLevel, password, playerName, uuid } from './identity.js';
 
 export class Access {
   constructor({ store, auth, main, test, migration, discord }) {
@@ -218,6 +218,31 @@ export class Access {
     this.store.run('DELETE FROM bans WHERE discord_id = ?', ban.discord_id);
   }
 
+  async syncOperators(link, level) {
+    const targets = [this.main, this.test].filter(server => server?.operatorSync);
+    const results = await Promise.allSettled(targets.map(async server => {
+      const keys = [server.label, link.player_uuid];
+      const previous = this.store.get(
+        'SELECT applied_level FROM managed_operators WHERE server = ? AND player_uuid = ?', ...keys);
+      if (level === 0 && !previous) return;
+      if (!previous) this.store.run('INSERT INTO managed_operators (server, player_uuid) VALUES (?,?)', ...keys);
+      await server.setOperator(link, level);
+      this.store.transaction(() => {
+        if (level === 0) {
+          this.store.run('DELETE FROM managed_operators WHERE server = ? AND player_uuid = ?', ...keys);
+        } else {
+          this.store.run('UPDATE managed_operators SET applied_level = ? WHERE server = ? AND player_uuid = ?',
+            level, ...keys);
+        }
+        if (previous?.applied_level !== level || level === 0) {
+          this.store.audit('operator_synced', null, link.discord_id,
+            `${server.label} · ${link.player_uuid} · уровень ${level}`);
+        }
+      });
+    }));
+    return results.find(result => result.status === 'rejected')?.reason;
+  }
+
   async sync(id, member) {
     let link = this.store.link(id);
     let ban = this.store.ban(id);
@@ -232,6 +257,10 @@ export class Access {
       const attempt = async task => {
         try { await task(); } catch (error) { errors.push(error); }
       };
+      if (link) {
+        const operatorError = await this.syncOperators(link, 0);
+        if (operatorError) errors.push(operatorError);
+      }
       await attempt(() => this.applyAuthBan(ban, link));
       if (link && this.main && link.scope === 'main') await attempt(() => this.main.change(link, false, this.auth));
       if (link && this.test) await attempt(() => this.test.change(link, false, this.auth));
@@ -258,6 +287,8 @@ export class Access {
       if (!member || (link.scope === 'staff') !== staff) return;
       link = await this.provision(link);
     }
+    const level = operatorLevel(member);
+    let operatorError = level === 0 ? await this.syncOperators(link, 0) : null;
     if (!staff && link.scope === 'main') {
       const roleMissing = !member?.roles.cache.has(PLAYER_ROLE);
       if ((!member && ['active', 'suspended'].includes(link.state)) ||
@@ -287,6 +318,7 @@ export class Access {
         profileReady = true;
       }
     }
+    if (level > 0) operatorError = await this.syncOperators(link, profileReady ? level : 0);
     let allowed = Boolean(staff && this.test && profileReady);
     if (!staff && link.scope === 'main' && this.main) {
       allowed = Boolean(member && link.state === 'active' && profileReady);
@@ -307,6 +339,7 @@ export class Access {
     if (this.test && (staff || link.scope === 'staff')) {
       await this.test.change(link, staff && profileReady, this.auth);
     }
+    if (operatorError) throw operatorError;
     if (wantsProfile && !profileReady) throw new Error('Подтверждённый игровой профиль Minecrauth недоступен.');
     if (allowed && !link.synced) {
       await this.discord.approved(link);

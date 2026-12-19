@@ -167,3 +167,30 @@ test('approval on the main server rejects a Minecrauth administrator account', a
   await assert.rejects(f.approve({ accountId: account.id }), /только для тестового сервера/);
   assert.equal(f.store.link(f.target.id), undefined);
 });
+
+test('operator levels follow staff roles on both servers and revoke by stored UUID', async () => {
+  const f = fixture();
+  const calls = [];
+  for (const [label, server] of [['MAIN', f.access.main], ['TEST', f.access.test]]) {
+    Object.assign(server, {
+      label,
+      operatorSync: true,
+      setOperator: async (link, level) => calls.push([label, link.player_uuid, level]),
+    });
+  }
+  f.roles.set(STAFF_ROLES[0], true);
+  await f.approve({ scope: 'staff', threadId: null });
+  await f.access.sync(f.target.id, f.target);
+  f.roles.set(STAFF_ROLES[1], true);
+  await f.access.sync(f.target.id, f.target);
+  f.roles.delete(STAFF_ROLES[1]);
+  await f.access.sync(f.target.id, f.target);
+  f.roles.clear();
+  await f.access.sync(f.target.id, f.target);
+  await f.access.sync(f.target.id, f.target);
+  assert.deepEqual(calls, [2, 4, 2, 0].flatMap(level => [
+    ['MAIN', old, level],
+    ['TEST', old, level],
+  ]));
+  assert.equal(f.store.all('SELECT * FROM managed_operators').length, 0);
+});

@@ -329,6 +329,7 @@ client.once(Events.ClientReady, async () => {
     for (const server of [main, test].filter(Boolean)) {
       await server.checkConfiguration();
       await server.whitelist();
+      await server.checkOperators();
     }
     await guild.commands.set(commands);
     console.log('Команды Discord зарегистрированы.');

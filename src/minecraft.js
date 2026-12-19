@@ -5,19 +5,44 @@ import { playerName, uuid } from './identity.js';
 import { readJson } from './migration.js';
 
 export class Minecraft {
-  constructor({ label, path, host, port, password }) {
+  constructor({ label, path, host, port, password, operatorSync }) {
     this.label = label;
     this.path = path;
     this.options = { host, port, password, timeout: 5000 };
+    this.operatorSync = operatorSync;
   }
 
-  async command(verb, name) {
+  async send(command) {
     const rcon = await Rcon.connect(this.options);
     rcon.on('error', () => {});
     try {
-      return await rcon.send(`${verb} ${playerName(name)}`);
+      return await rcon.send(command);
     } finally {
       rcon.end().catch(() => {});
+    }
+  }
+
+  command(verb, name) {
+    return this.send(`${verb} ${playerName(name)}`);
+  }
+
+  async checkOperators() {
+    if (this.operatorSync && (await this.send('lisyanskop ping')).trim() !== 'LISYANSK_OP 1') {
+      throw new Error(`${this.label}: установите серверный мод Lisyansk Operator Sync.`);
+    }
+  }
+
+  async setOperator(link, level) {
+    if (![0, 2, 4].includes(level)) throw new Error('Недопустимый уровень оператора.');
+    if (level > 0) await this.checkConfiguration();
+    const id = uuid(link.player_uuid);
+    const response = await this.send(`lisyanskop ${id} ${level} ${playerName(link.name)}`);
+    if (response.trim() !== `LISYANSK_OP ${id} ${level}`) {
+      throw new Error(`${this.label}: сервер не подтвердил изменение OP по UUID.`);
+    }
+    const operator = (await this.profiles('ops.json')).find(row => row.uuid === id);
+    if (level === 0 ? operator : operator?.level !== level) {
+      throw new Error(`${this.label}: изменение OP не подтверждено в ops.json.`);
     }
   }
 
@@ -29,7 +54,7 @@ export class Minecraft {
       throw new Error(`${this.label}: файл ${file} недоступен.`);
     }
     if (!Array.isArray(rows)) throw new Error(`${this.label}: неожиданный формат ${file}.`);
-    return rows.map(row => ({ uuid: uuid(row.uuid), name: row.name }));
+    return rows.map(row => ({ uuid: uuid(row.uuid), name: row.name, level: row.level }));
   }
 
   whitelist() { return this.profiles('whitelist.json'); }

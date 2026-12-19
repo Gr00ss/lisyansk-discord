@@ -1,0 +1,23 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "All Rights Reserved"
+
+[[mods]]
+modId = "lisyanskops"
+version = "${file.jarVersion}"
+displayName = "Lisyansk Operator Sync"
+displayTest = "IGNORE_SERVER_VERSION"
+
+[[dependencies.lisyanskops]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.265,21.2)"
+ordering = "NONE"
+side = "SERVER"
+
+[[dependencies.lisyanskops]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1]"
+ordering = "NONE"
+side = "SERVER"

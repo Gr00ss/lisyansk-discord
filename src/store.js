@@ -26,6 +26,12 @@ export class Store {
         player_uuid TEXT PRIMARY KEY,
         discord_id TEXT NOT NULL UNIQUE
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS managed_operators (
+        server TEXT NOT NULL,
+        player_uuid TEXT NOT NULL,
+        applied_level INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (server, player_uuid)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS bans (
         discord_id TEXT PRIMARY KEY,
         player_uuid TEXT,

@@ -24,6 +24,7 @@ export function config(env = process.env) {
     return {
       label,
       port,
+      operatorSync: env[`${label}_OP_SYNC`] === 'true',
       path: required(`${label}_SERVER_DIR`),
       host: required(`${label}_RCON_HOST`),
       password: required(`${label}_RCON_PASSWORD`),
