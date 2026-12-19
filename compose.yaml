@@ -1,0 +1,33 @@
+services:
+  bot:
+    image: ${BOT_IMAGE:-ghcr.io/gr00ss/lisyansk-discord:main}
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    volumes:
+      - bot-data:/data
+      - ${MIGRATION_HOST_DIR:?Set MIGRATION_HOST_DIR}:/migration:ro
+      - ${MAIN_HOST_DIR:?Set MAIN_HOST_DIR}:/minecraft/main:ro
+      - ${TEST_HOST_DIR:?Set TEST_HOST_DIR}:/minecraft/test:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(Date.now()-Number(require('fs').readFileSync('/tmp/lisyansk-bot-ready')) < 660000 ? 0 : 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - minecraft
+
+volumes:
+  bot-data:
+
+networks:
+  minecraft:
+    external: true
+    name: ${MINECRAFT_NETWORK:?Set MINECRAFT_NETWORK}

@@ -1,0 +1,353 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import {
+  ActionRowBuilder, Client, Events, GatewayIntentBits, MessageFlags, ModalBuilder,
+  SlashCommandBuilder, TextInputBuilder, TextInputStyle, WebhookClient,
+} from 'discord.js';
+import { Access } from './access.js';
+import { config } from './config.js';
+import { FORUM_ID, InputError, PLAYER_ROLE, RELEASE_URL, STAFF_ROLES, isStaff, uuid } from './identity.js';
+import { readJson } from './migration.js';
+import { Minecrauth } from './minecrauth.js';
+import { Minecraft } from './minecraft.js';
+import { Store } from './store.js';
+
+const settings = config();
+const { profiles: migration } = await readJson(settings.migration);
+if (!Array.isArray(migration) || migration.some(item => uuid(item.uuid) !== item.uuid ||
+    !Array.isArray(item.aliases) || !item.aliases.length || item.aliases.some(name => typeof name !== 'string'))) {
+  throw new Error('Проверьте файл MIGRATION_FILE.');
+}
+await mkdir(dirname(settings.database), { recursive: true, mode: 0o700 });
+const store = new Store(settings.database);
+const auth = new Minecrauth(settings.auth);
+const main = settings.main && new Minecraft(settings.main);
+const test = settings.test && new Minecraft(settings.test);
+const webhook = settings.staffLogWebhook && new WebhookClient({ url: settings.staffLogWebhook });
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] });
+const noMentions = { parse: [] };
+const reported = new Map();
+const healthFile = join(tmpdir(), 'lisyansk-bot-ready');
+let guild;
+let queue = Promise.resolve();
+
+function serialized(task) {
+  const result = queue.then(task);
+  queue = result.catch(() => {});
+  return result;
+}
+
+function safeError(error) {
+  if (error?.code) return `Ошибка операции (код ${error.code}).`;
+  if (error instanceof InputError || error?.constructor === Error) return error.message;
+  return 'Ошибка операции бота.';
+}
+
+function report(id, error) {
+  const reason = safeError(error);
+  if (reported.get(id) === reason) return;
+  reported.set(id, reason);
+  console.error(`Синхронизация ${id}: ${reason}`);
+  store.audit('sync_error', null, id, reason);
+}
+
+async function member(id) {
+  try {
+    return await guild.members.fetch({ user: id, force: true });
+  } catch (error) {
+    if (error.code === 10007) return null;
+    throw error;
+  }
+}
+
+async function credentials(link) {
+  const claim = await auth.claim(link.account_id);
+  const gamePasswordNote = claim.hasGamePassword
+    ? '\nВ Minecrauth уже установлен отдельный игровой пароль. В настройках аккаунта задайте новый игровой пароль для лаунчера.'
+    : '';
+  return {
+    content: `Ник Minecraft: **${link.name}**\nЛогин Minecrauth: \`${claim.email}\`\n` +
+      `Настройте пароль по одноразовой ссылке (действует до часа): <${claim.url}>${gamePasswordNote}\n` +
+      `Скачать лаунчер: <${RELEASE_URL}>`,
+    allowedMentions: noMentions,
+    flags: MessageFlags.SuppressEmbeds,
+  };
+}
+
+const discord = {
+  async playerRole(target, enabled) {
+    if (!target || target.roles.cache.has(PLAYER_ROLE) === enabled) return;
+    if (enabled) await target.roles.add(PLAYER_ROLE);
+    else await target.roles.remove(PLAYER_ROLE);
+  },
+  async sendCredentials(target, link) {
+    const message = await credentials(link);
+    try {
+      await target.send(message);
+      store.audit('credentials_dm', null, target.id);
+    } catch (error) {
+      if (error.code !== 50007) throw error;
+      store.audit('credentials_dm_closed', null, target.id);
+    }
+  },
+  async approved(link) {
+    if (!link.thread_id) return;
+    let thread;
+    try {
+      thread = await guild.channels.fetch(link.thread_id);
+    } catch (error) {
+      if (error.code === 10003) return;
+      throw error;
+    }
+    if (!thread?.isThread() || thread.parentId !== FORUM_ID || thread.ownerId !== link.discord_id) return;
+    if (thread.archived && thread.locked) return;
+    const messages = await thread.messages.fetch({ limit: 50 });
+    const marker = `Анкета ${link.thread_id}`;
+    const previous = messages.find(message => message.author.id === client.user.id &&
+      message.embeds.some(embed => embed.footer?.text === marker));
+    const data = {
+      embeds: [{
+        title: 'Одобрено',
+        description: 'Доступ к основному серверу выдан. Данные для входа в ЛС или через `/credentials`.',
+        color: 0x419273,
+        footer: { text: marker },
+      }],
+      allowedMentions: noMentions,
+    };
+    if (previous) await previous.edit(data);
+    else await thread.send(data);
+  },
+};
+
+const access = new Access({ store, auth, main, test, migration, discord });
+
+async function sync(id, target) {
+  try {
+    await access.sync(id, target);
+    reported.delete(id);
+    return true;
+  } catch (error) {
+    report(id, error);
+    return false;
+  }
+}
+
+async function reconcile() {
+  // Discord sends the final member chunk or fails the fetch. Only a completed
+  // snapshot can authorize removing entries from the test allowlist.
+  const members = await guild.members.fetch({ time: 30_000 });
+  const ids = store.all(`SELECT discord_id FROM links UNION
+    SELECT discord_id FROM bans WHERE state <> 'purged'`);
+  for (const { discord_id: id } of ids) {
+    const ban = store.ban(id);
+    const target = ban?.state === 'banned' && ban.delete_at <= Date.now()
+      ? await member(id) : members.get(id) ?? null;
+    await sync(id, target);
+  }
+  if (test) {
+    try {
+      const eligibleUuids = new Set(store.all("SELECT discord_id, player_uuid FROM links WHERE state <> 'provisioning'")
+        .filter(link => isStaff(members.get(link.discord_id))).map(link => link.player_uuid));
+      for (const entry of await test.whitelist()) {
+        if (!eligibleUuids.has(entry.uuid)) await test.change({ player_uuid: entry.uuid, name: entry.name }, false, auth);
+      }
+      if ((await test.profiles('ops.json')).some(entry => !eligibleUuids.has(entry.uuid))) {
+        throw new Error('TEST: в ops.json есть профили без разрешённой роли Discord.');
+      }
+      reported.delete('test');
+    } catch (error) {
+      report('test', error);
+    }
+  }
+  if (webhook) {
+    for (const item of store.all('SELECT * FROM audit WHERE delivered = 0 ORDER BY id LIMIT 25')) {
+      await webhook.send({
+        content: `#${item.id} · ${item.action} · участник ${item.target_id}` +
+          (item.actor_id ? ` · модератор ${item.actor_id}` : '') + (item.reason ? `\n${item.reason}` : ''),
+        allowedMentions: noMentions,
+      });
+      store.run('UPDATE audit SET delivered = 1 WHERE id = ?', item.id);
+    }
+  }
+}
+
+const slash = (name, description) => new SlashCommandBuilder().setName(name).setDescription(description);
+const targetOption = (command, required = true) => command.addUserOption(option =>
+  option.setName('игрок').setDescription('Участник Discord').setRequired(required));
+const targetIdOption = command => command.addStringOption(option =>
+  option.setName('discord-id').setDescription('ID аккаунта, в том числе после выхода из Discord'));
+const reasonOption = (command, required = false) => command.addStringOption(option =>
+  option.setName('причина').setDescription('Причина для журнала модерации').setMaxLength(300).setRequired(required));
+const commands = [
+  slash('approve', 'Одобрить анкету в публикации форума'),
+  targetOption(slash('link-staff', 'Привязать профиль администратора для тестового сервера')),
+  reasonOption(targetOption(slash('revoke', 'Отозвать доступ к основному серверу')).addIntegerOption(option =>
+    option.setName('дни').setDescription('Срок отзыва. Без срока отзыв бессрочный.').setMinValue(1).setMaxValue(3650))),
+  targetOption(slash('restore', 'Вернуть отозванный доступ к основному серверу')),
+  targetIdOption(targetOption(reasonOption(slash('ban', 'Заблокировать аккаунт на проекте'), true), false)),
+  targetIdOption(targetOption(reasonOption(slash('unban', 'Снять бан проекта')), false)),
+  slash('credentials', 'Получить личные данные для настройки входа'),
+];
+
+function currentThread(interaction) {
+  const channel = interaction.channel;
+  if (!channel?.isThread() || channel.parentId !== FORUM_ID || !channel.ownerId) {
+    throw new InputError('Запустите команду в публикации форума анкет.');
+  }
+  return channel;
+}
+
+function modal(interaction, id, scope) {
+  const form = new ModalBuilder()
+    .setCustomId(`bind:${scope}:${id}:${interaction.user.id}`)
+    .setTitle(scope === 'staff' ? 'Профиль администратора' : 'Подтверждение анкеты');
+  const field = (key, label, max, required) => new ActionRowBuilder().addComponents(
+    new TextInputBuilder().setCustomId(key).setLabel(label).setMaxLength(max)
+      .setStyle(TextInputStyle.Short).setRequired(required));
+  form.addComponents(field('name', 'Точный ник Minecraft', 16, true));
+  if (scope === 'main') form.addComponents(field('rp', 'Имя персонажа', 100, true));
+  form.addComponents(
+    field('uuid', 'UUID для старого или существующего профиля', 36, false),
+    field('account', 'ID существующего аккаунта Minecrauth', 80, false),
+  );
+  return form;
+}
+
+function targetId(interaction) {
+  const selected = interaction.options.getUser('игрок')?.id;
+  const raw = interaction.options.getString('discord-id')?.trim();
+  if (Boolean(selected) === Boolean(raw) || (raw && !/^\d{17,20}$/.test(raw))) {
+    throw new InputError('Выберите игрока или укажите один корректный Discord ID.');
+  }
+  return selected ?? raw;
+}
+
+async function handle(interaction) {
+  if (interaction.guildId !== settings.guildId || !guild) return;
+  if (!interaction.isChatInputCommand() && !interaction.isModalSubmit()) return;
+  if (interaction.isModalSubmit() && !interaction.customId.startsWith('bind:')) return;
+  const command = interaction.commandName;
+  if (command === 'approve' || command === 'link-staff') {
+    if (!isStaff(interaction.member)) throw new InputError('Команда доступна администрации проекта.');
+    const id = command === 'approve' ? currentThread(interaction).ownerId : interaction.options.getUser('игрок', true).id;
+    await interaction.showModal(modal(interaction, id, command === 'approve' ? 'main' : 'staff'));
+    return;
+  }
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  return serialized(async () => {
+    const actor = await member(interaction.user.id);
+    if (command === 'credentials') {
+      const link = store.link(interaction.user.id);
+      if (!actor || !link || !link.synced || store.ban(actor.id) || link.state !== 'active' ||
+          (!isStaff(actor) && (link.scope !== 'main' || !actor.roles.cache.has(PLAYER_ROLE)))) {
+        throw new InputError('Данные для входа доступны владельцу активного игрового аккаунта.');
+      }
+      await interaction.editReply(await credentials(link));
+      return;
+    }
+    if (!isStaff(actor)) throw new InputError('Команда доступна администрации проекта.');
+    if (interaction.isModalSubmit()) {
+      const [, scope, id, initiator] = interaction.customId.split(':');
+      if (initiator !== actor.id || !['staff', 'main'].includes(scope)) throw new InputError('Откройте форму заново.');
+      const threadId = scope === 'main' ? currentThread(interaction).id : null;
+      if (threadId && currentThread(interaction).ownerId !== id) throw new InputError('Автор публикации изменился.');
+      const target = await member(id);
+      if (!target || target.user.bot) throw new InputError('Автор должен быть участником Discord-сервера.');
+      const value = key => interaction.fields.getTextInputValue(key).trim() || null;
+      await access.approve({
+        member: target, actor: actor.id, threadId, scope, name: value('name'),
+        rpName: scope === 'main' ? value('rp') : null, selectedUuid: value('uuid'), accountId: value('account'),
+      });
+      await sync(id, target);
+      const serverEnabled = scope === 'main' ? main : test;
+      const result = store.link(id)?.synced ? 'Доступ подтверждён.' :
+        serverEnabled ? 'Заявка сохранена. Проверьте журнал синхронизации, если доступ ещё не выдан.' :
+          'Заявка сохранена. Роль и допуск будут выданы после включения синхронизации сервера.';
+      await interaction.editReply(result);
+      return;
+    }
+    const id = targetId(interaction);
+    const target = await member(id);
+    if (isStaff(target)) throw new InputError('Команда не применяется к администраторам проекта.');
+    if (target?.user.bot) throw new InputError('Выберите игровой аккаунт участника.');
+    const reason = interaction.options.getString('причина')?.trim() || '';
+    if (command === 'ban' && !reason) throw new InputError('Укажите причину бана.');
+    if (['revoke', 'restore'].includes(command) && !main) {
+      throw new InputError('Синхронизация основного сервера ещё выключена.');
+    }
+    if (command === 'ban') access.ban(id, actor.id, reason);
+    if (command === 'unban') access.unban(id, actor.id, reason);
+    if (command === 'restore') {
+      if (!target) throw new InputError('Игрок должен вернуться на Discord-сервер проекта.');
+      access.restore(id, actor.id);
+    }
+    if (command === 'revoke') access.revoke(id, actor.id, interaction.options.getInteger('дни'), reason);
+    const done = await sync(id, target);
+    let message = done ? 'Решение применено.' : 'Решение сохранено. Синхронизация будет повторена.';
+    if (done && command === 'unban' && !store.link(id)) message = 'Бан снят. Для входа заново одобрите анкету. Старый UUID закреплён за игроком.';
+    await interaction.editReply({ content: message, allowedMentions: noMentions });
+  });
+}
+
+client.on(Events.InteractionCreate, interaction => {
+  handle(interaction).catch(async error => {
+    const content = safeError(error);
+    if (!(error instanceof InputError)) console.error(content);
+    try {
+      if (interaction.deferred) await interaction.editReply({ content, allowedMentions: noMentions });
+      else if (!interaction.replied && interaction.isRepliable()) {
+        await interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: noMentions });
+      }
+    } catch {
+      console.error('Discord не принял ответ на команду.');
+    }
+  });
+});
+
+for (const event of [Events.GuildMemberAdd, Events.GuildMemberUpdate, Events.GuildMemberRemove]) {
+  client.on(event, (previous, current = previous) => {
+    if (current.guild.id !== settings.guildId || !guild) return;
+    const roles = [PLAYER_ROLE, ...STAFF_ROLES];
+    if (event === Events.GuildMemberUpdate && roles.every(role =>
+      previous.roles.cache.has(role) === current.roles.cache.has(role))) return;
+    serialized(async () => {
+      if (store.link(current.id) || store.ban(current.id)) {
+        await sync(current.id, event === Events.GuildMemberRemove ? null : await member(current.id));
+      }
+    }).catch(error => report(current.id, error));
+  });
+}
+
+client.once(Events.ClientReady, async () => {
+  try {
+    guild = await client.guilds.fetch(settings.guildId);
+    await auth.users();
+    for (const server of [main, test].filter(Boolean)) {
+      await server.checkConfiguration();
+      await server.whitelist();
+    }
+    await guild.commands.set(commands);
+    console.log('Команды Discord зарегистрированы.');
+    const tick = () => serialized(async () => {
+      if (client.isReady()) await writeFile(healthFile, String(Date.now()));
+      try { await reconcile(); } catch (error) { report('reconcile', error); }
+      if (client.isReady()) await writeFile(healthFile, String(Date.now()));
+    });
+    void tick();
+    const timer = setInterval(() => { void tick(); }, 300_000);
+    timer.unref();
+  } catch (error) {
+    console.error(safeError(error));
+    client.destroy();
+    process.exitCode = 1;
+  }
+});
+
+for (const event of ['SIGINT', 'SIGTERM']) {
+  process.once(event, () => {
+    client.destroy();
+    process.exit(0);
+  });
+}
+await client.login(settings.token);

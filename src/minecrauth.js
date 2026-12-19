@@ -1,0 +1,85 @@
+import { uuid } from './identity.js';
+
+export class Minecrauth {
+  constructor({ baseUrl, adminPrefix, apiPrefix, yggdrasilPrefix, adminEmail, adminPassword, loginDomain, publicUrl }) {
+    Object.assign(this, { baseUrl, adminPrefix, apiPrefix, yggdrasilPrefix, loginDomain, publicUrl });
+    this.authorization = 'Basic ' + Buffer.from(`${adminEmail}:${adminPassword}`).toString('base64');
+  }
+
+  async request(method, path, body, { missing = false, authorization = this.authorization } = {}) {
+    let response;
+    try {
+      response = await fetch(this.baseUrl + path, {
+        method,
+        headers: {
+          ...(authorization ? { Authorization: authorization } : {}),
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(10_000),
+        redirect: 'error',
+      });
+    } catch {
+      throw new Error(`Minecrauth: соединение не удалось (${method}).`);
+    }
+    if (response.status === 404 && missing) return null;
+    if (!response.ok) throw new Error(`Minecrauth: HTTP ${response.status} (${method}).`);
+    return response.status === 204 ? null : response.json();
+  }
+
+  userPath(id, suffix = '') {
+    return this.adminPrefix + '/users/' + encodeURIComponent(id) + suffix;
+  }
+
+  users() { return this.request('GET', this.adminPrefix + '/users'); }
+  user(id) { return this.request('GET', this.userPath(id), undefined, { missing: true }); }
+  players(id) { return this.request('GET', this.userPath(id, '/players')); }
+
+  async getOrCreateUser(discordId, knownId, secret) {
+    if (knownId) return this.user(knownId);
+    const email = `discord-${discordId}@${this.loginDomain}`;
+    const existing = (await this.users()).find(user => user.email.toLowerCase() === email);
+    if (existing) {
+      const authorization = 'Basic ' + Buffer.from(`${email}:${secret}`).toString('base64');
+      const own = await this.request('GET', this.apiPrefix + '/me', undefined, { authorization });
+      if (own.id !== existing.id) throw new Error('Владелец временной учётной записи Minecrauth не подтверждён.');
+      return existing;
+    }
+    return this.request('POST', this.adminPrefix + '/users', { email, password: secret, isAdmin: false });
+  }
+
+  addPlayer(id, name, profileId) {
+    return this.request('POST', this.userPath(id, '/players'), { name, uuid: profileId });
+  }
+
+  async lookup(name) {
+    const result = await this.request('POST', this.yggdrasilPrefix + '/api/profiles/minecraft', [name], { authorization: null });
+    return result.find(profile => profile.name.toLowerCase() === name.toLowerCase());
+  }
+
+  async verify(name, expectedId) {
+    const profile = await this.lookup(name);
+    if (!profile || uuid(profile.id) !== expectedId) {
+      throw new Error('Minecrauth вернул другой UUID игрового профиля.');
+    }
+  }
+
+  setBlocked(id, blocked) {
+    return this.request('PUT', this.userPath(id, '/blocked'), { blocked }, { missing: blocked });
+  }
+
+  deleteUser(id) {
+    return this.request('DELETE', this.userPath(id), undefined, { missing: true });
+  }
+
+  async claim(id) {
+    const account = await this.user(id);
+    if (!account || account.blocked || account.is_admin) throw new Error('Учётные данные Minecrauth недоступны.');
+    const { resetUrl } = await this.request('POST', this.userPath(id, '/reset-token'));
+    const url = new URL(resetUrl);
+    if (url.origin !== this.publicUrl || !url.searchParams.has('token')) {
+      throw new Error('Minecrauth вернул ссылку восстановления с неожиданным адресом.');
+    }
+    return { email: account.email, url: url.href, hasGamePassword: account.game_password_set };
+  }
+}

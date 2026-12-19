@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Access } from '../src/access.js';
+import { DAY, PLAYER_ROLE, STAFF_ROLES } from '../src/identity.js';
+import { buildMigration } from '../src/migration.js';
+import { Store } from '../src/store.js';
+
+const old = '12345678-1234-3234-8234-1234567890ab';
+const alternate = '12345678-1234-3234-8234-1234567890ac';
+
+function fixture(profiles = [{ uuid: old, aliases: ['first'] }]) {
+  const store = new Store(':memory:');
+  const roles = new Map();
+  const target = { id: '123456789012345678', roles: { cache: roles } };
+  const mainEntries = new Set();
+  const testEntries = new Set();
+  const gameProfiles = new Map();
+  let account;
+  const auth = {
+    lookup: async name => gameProfiles.has(name) ? { name, id: gameProfiles.get(name).uuid } : undefined,
+    verify: async (name, id) => assert.equal(gameProfiles.get(name)?.uuid, id),
+    getOrCreateUser: async () => account ??= { id: 'account', blocked: false, is_admin: false },
+    user: async id => account?.id === id ? account : null,
+    players: async () => [...gameProfiles.values()],
+    addPlayer: async (id, name, playerId) => gameProfiles.set(name, { uuid: playerId, name }),
+    setBlocked: async (id, blocked) => { account.blocked = blocked; },
+    deleteUser: async () => { account = null; gameProfiles.clear(); },
+  };
+  const server = entries => ({
+    change: async (link, allowed) => allowed ? entries.add(link.player_uuid) : entries.delete(link.player_uuid),
+  });
+  const access = new Access({ store, auth, main: server(mainEntries), test: server(testEntries), migration: profiles,
+    discord: {
+      playerRole: async (member, allowed) => {
+        if (member && allowed) roles.set(PLAYER_ROLE, true);
+        else roles.delete(PLAYER_ROLE);
+      },
+      sendCredentials: async () => {},
+      approved: async () => {},
+    },
+  });
+  const approve = (options = {}) => access.approve({
+    member: target, actor: 'admin', threadId: 'thread', name: 'first', rpName: 'First',
+    selectedUuid: null, accountId: null, scope: 'main', ...options,
+  });
+  return { store, target, roles, mainEntries, testEntries, auth, access, approve };
+}
+
+test('migration preserves aliases and records malformed historical rows for review', () => {
+  const migration = buildMigration([{ uuid: old, name: 'first' }], [{ uuid: old, name: 'First' }],
+    { [alternate]: 'not a nickname' });
+  assert.deepEqual(migration.profiles[0].aliases, ['first', 'First']);
+  assert.equal(migration.invalid[0].uuid, alternate);
+});
+
+test('approval keeps the old UUID and rejects an ambiguous name without a selection', async () => {
+  const f = fixture([{ uuid: old, aliases: ['first'] }, { uuid: alternate, aliases: ['First'] }]);
+  await assert.rejects(f.approve(), /несколько старых UUID/);
+  await f.approve({ selectedUuid: old });
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.store.link(f.target.id).player_uuid, old);
+  assert.deepEqual([...f.mainEntries], [old]);
+  assert.equal(f.testEntries.size, 0);
+  assert.equal(f.roles.has(PLAYER_ROLE), true);
+});
+
+test('an arbitrary existing Minecrauth account cannot be adopted or later purged', async () => {
+  const f = fixture();
+  await f.auth.getOrCreateUser();
+  await f.auth.addPlayer('account', 'second', alternate);
+  await assert.rejects(f.approve({ accountId: 'account' }), /не владеет/);
+  assert.equal(f.store.link(f.target.id), undefined);
+  assert.ok(await f.auth.user('account'));
+});
+
+test('temporary revoke removes main access, then restores it only for a current member', async () => {
+  const f = fixture();
+  await f.approve();
+  await f.access.sync(f.target.id, f.target);
+  f.access.revoke(f.target.id, 'admin', 1, 'reason');
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.mainEntries.size, 0);
+  f.store.run('UPDATE links SET until_ms = ? WHERE discord_id = ?', Date.now() - DAY, f.target.id);
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.mainEntries.has(old), true);
+  f.roles.delete(PLAYER_ROLE);
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.store.link(f.target.id).state, 'revoked');
+  assert.equal(f.mainEntries.size, 0);
+});
+
+test('unban before deletion restores the same account; after deletion the UUID stays reserved', async () => {
+  const f = fixture();
+  await f.approve();
+  await f.access.sync(f.target.id, f.target);
+  f.access.ban(f.target.id, 'admin', 'reason');
+  await f.access.sync(f.target.id, f.target);
+  assert.equal((await f.auth.user('account')).blocked, true);
+  assert.equal(f.mainEntries.size, 0);
+
+  f.access.unban(f.target.id, 'admin', '');
+  await f.access.sync(f.target.id, f.target);
+  assert.equal((await f.auth.user('account')).blocked, false);
+  assert.equal(f.mainEntries.has(old), true);
+
+  f.access.ban(f.target.id, 'admin', 'reason');
+  f.store.run('UPDATE bans SET delete_at = 0 WHERE discord_id = ?', f.target.id);
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(await f.auth.user('account'), null);
+  assert.equal(f.store.ban(f.target.id).state, 'purged');
+  assert.equal(f.store.link(f.target.id), undefined);
+  await assert.rejects(f.approve(), /действует бан/);
+  await assert.rejects(f.approve({ member: { ...f.target, id: 'other' } }), /закреплён/);
+
+  f.access.unban(f.target.id, 'admin', '');
+  await f.access.sync(f.target.id, f.target);
+  await f.approve();
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.mainEntries.has(old), true);
+});
+
+test('test access follows either staff role without writing main access', async () => {
+  const f = fixture();
+  f.roles.set(STAFF_ROLES[1], true);
+  await f.approve({ scope: 'staff', threadId: null });
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.mainEntries.size, 0);
+  assert.equal(f.testEntries.has(old), true);
+  f.roles.clear();
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.testEntries.size, 0);
+});

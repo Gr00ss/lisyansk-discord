@@ -1,0 +1,16 @@
+{
+  "name": "lisyansk-discord",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test",
+    "migration": "node src/migration.js"
+  },
+  "dependencies": {
+    "discord.js": "14.28.1",
+    "rcon-client": "5.0.0"
+  }
+}
