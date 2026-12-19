@@ -105,8 +105,21 @@ jobs:
           umask 077
           ssh_dir="$(mktemp -d)"
           trap 'rm -rf -- "$ssh_dir"' EXIT
-          printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_KEY" | sed 's/\r$//' > "$ssh_dir/key"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
-          ssh -T -p "$DEPLOY_PORT" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
+          if ! fingerprint="$(ssh-keygen -y -P '' -f "$ssh_dir/key" | ssh-keygen -lf - | awk '{print $2}')"; then
+            echo 'DEPLOY_SSH_KEY must contain a complete OpenSSH private key without a passphrase.' >&2
+            exit 2
+          fi
+          printf 'Deploy key fingerprint: %s\n' "$fingerprint"
+          if ssh -v -E "$ssh_dir/ssh.log" -T -p "$DEPLOY_PORT" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
             -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ssh_dir/known_hosts" \
-            -i "$ssh_dir/key" -l "$DEPLOY_USER" -- "$DEPLOY_HOST" "deploy $DIGEST"
+            -i "$ssh_dir/key" -l "$DEPLOY_USER" -- "$DEPLOY_HOST" "deploy $DIGEST"; then
+            exit 0
+          else
+            result=$?
+          fi
+          if [[ "$result" == 255 ]]; then
+            grep -E 'Offering public key:|Server accepts key:|Authentications that can continue:|Permission denied|Host key verification failed|Connection (closed|refused|timed out)|Load key' "$ssh_dir/ssh.log" || true
+          fi
+          exit "$result"
