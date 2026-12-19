@@ -130,3 +130,40 @@ test('test access follows either staff role without writing main access', async 
   await f.access.sync(f.target.id, f.target);
   assert.equal(f.testEntries.size, 0);
 });
+
+test('staff can link an existing privileged profile without changing credentials or the main server', async () => {
+  const f = fixture();
+  f.roles.set(STAFF_ROLES[0], true);
+  const account = await f.auth.getOrCreateUser();
+  account.is_admin = true;
+  await f.auth.addPlayer(account.id, 'first', alternate);
+  await f.auth.addPlayer(account.id, 'second', old);
+  f.auth.addPlayer = () => assert.fail('Privileged profiles must never be created by the bot');
+  f.auth.setBlocked = () => assert.fail('Privileged accounts must never be blocked by the bot');
+  f.auth.deleteUser = () => assert.fail('Privileged accounts must never be deleted by the bot');
+  f.access.discord.sendCredentials = () => assert.fail('Privileged credentials must never be reset');
+
+  await f.approve({ scope: 'staff', threadId: null, accountId: account.id });
+  await f.access.sync(f.target.id, f.target);
+  const link = f.store.link(f.target.id);
+  assert.equal(link.read_only_account, 1);
+  assert.equal(link.dm_pending, 0);
+  assert.equal(link.player_uuid, alternate);
+  assert.deepEqual([...f.testEntries], [alternate]);
+  assert.equal(f.mainEntries.size, 0);
+
+  f.roles.clear();
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.testEntries.size, 0);
+  assert.throws(() => f.access.ban(f.target.id, 'admin', 'reason'), /только доступом на тестовый/);
+  await assert.rejects(f.approve(), /только для доступа к тестовому/);
+});
+
+test('approval on the main server rejects a Minecrauth administrator account', async () => {
+  const f = fixture();
+  const account = await f.auth.getOrCreateUser();
+  account.is_admin = true;
+  await f.auth.addPlayer(account.id, 'first', old);
+  await assert.rejects(f.approve({ accountId: account.id }), /только для тестового сервера/);
+  assert.equal(f.store.link(f.target.id), undefined);
+});

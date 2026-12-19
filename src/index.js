@@ -243,6 +243,9 @@ async function handle(interaction) {
           (!isStaff(actor) && (link.scope !== 'main' || !actor.roles.cache.has(PLAYER_ROLE)))) {
         throw new InputError('Данные для входа доступны владельцу активного игрового аккаунта.');
       }
+      if (link.read_only_account) {
+        throw new InputError('Для этого профиля используй существующие данные входа Minecrauth.');
+      }
       await interaction.editReply(await credentials(link));
       return;
     }

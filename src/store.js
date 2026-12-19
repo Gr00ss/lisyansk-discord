@@ -19,7 +19,8 @@ export class Store {
         until_ms INTEGER,
         role_granted INTEGER NOT NULL DEFAULT 0,
         synced INTEGER NOT NULL DEFAULT 0,
-        dm_pending INTEGER NOT NULL DEFAULT 0
+        dm_pending INTEGER NOT NULL DEFAULT 0,
+        read_only_account INTEGER NOT NULL DEFAULT 0
       ) STRICT;
       CREATE TABLE IF NOT EXISTS reservations (
         player_uuid TEXT PRIMARY KEY,
@@ -42,6 +43,9 @@ export class Store {
         delivered INTEGER NOT NULL DEFAULT 0
       ) STRICT;
     `);
+    if (!this.all('PRAGMA table_info(links)').some(column => column.name === 'read_only_account')) {
+      this.db.exec('ALTER TABLE links ADD COLUMN read_only_account INTEGER NOT NULL DEFAULT 0');
+    }
   }
 
   get(sql, ...params) { return this.db.prepare(sql).get(...params); }
