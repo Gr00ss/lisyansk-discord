@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Access } from '../src/access.js';
 import { DAY, PLAYER_ROLE, STAFF_ROLES } from '../src/identity.js';
+import { Minecraft } from '../src/minecraft.js';
 import { buildMigration } from '../src/migration.js';
 import { Store } from '../src/store.js';
 
@@ -193,4 +194,39 @@ test('operator levels follow staff roles on both servers and revoke by stored UU
     ['TEST', old, level],
   ]));
   assert.equal(f.store.all('SELECT * FROM managed_operators').length, 0);
+});
+
+test('a stopped test server does not block operator sync on the main server', async () => {
+  const f = fixture();
+  f.roles.set(STAFF_ROLES[1], true);
+  const offline = new Error('test RCON unavailable');
+  Object.assign(f.access.main, { label: 'MAIN', operatorSync: true,
+    setOperator: async (link, level) => assert.deepEqual([link.player_uuid, level], [old, 4]),
+  });
+  Object.assign(f.access.test, { label: 'TEST', operatorSync: true,
+    setOperator: async () => { throw offline; },
+    change: async () => { throw offline; },
+  });
+  await f.approve({ scope: 'staff', threadId: null });
+  await assert.rejects(f.access.sync(f.target.id, f.target), /test RCON unavailable/);
+  const permissions = f.store.all('SELECT server, applied_level FROM managed_operators ORDER BY server');
+  assert.deepEqual(permissions.map(row => [row.server, row.applied_level]), [['MAIN', 4], ['TEST', 0]]);
+});
+
+test('a later successful RCON probe resumes writes after a Minecraft outage', async () => {
+  const server = new Minecraft({ label: 'TEST', operatorSync: true });
+  const error = new Error('RCON unavailable');
+  let running = false;
+  server.checkOperators = async () => {
+    if (!running) throw error;
+  };
+  server.checkConfiguration = async () => {};
+  server.whitelist = async () => [{ uuid: old, name: 'first' }];
+  const link = { player_uuid: old, name: 'first' };
+  await assert.rejects(server.probe(), /RCON unavailable/);
+  await assert.rejects(server.change(link, true), /RCON unavailable/);
+  running = true;
+  await server.probe();
+  assert.equal(server.availabilityError, null);
+  await server.change(link, true);
 });

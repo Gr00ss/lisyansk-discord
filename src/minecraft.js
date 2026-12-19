@@ -10,16 +10,21 @@ export class Minecraft {
     this.path = path;
     this.options = { host, port, password, timeout: 5000 };
     this.operatorSync = operatorSync;
+    this.availabilityError = null;
   }
 
-  async send(command) {
+  async withRcon(operation) {
     const rcon = await Rcon.connect(this.options);
     rcon.on('error', () => {});
     try {
-      return await rcon.send(command);
+      return await operation(rcon);
     } finally {
       rcon.end().catch(() => {});
     }
+  }
+
+  send(command) {
+    return this.withRcon(rcon => rcon.send(command));
   }
 
   command(verb, name) {
@@ -32,7 +37,21 @@ export class Minecraft {
     }
   }
 
+  async probe() {
+    try {
+      if (this.operatorSync) await this.checkOperators();
+      else await this.withRcon(rcon => rcon.ping());
+      await this.checkConfiguration();
+      await this.whitelist();
+      this.availabilityError = null;
+    } catch (error) {
+      this.availabilityError = error;
+      throw error;
+    }
+  }
+
   async setOperator(link, level) {
+    if (this.availabilityError) throw this.availabilityError;
     if (![0, 2, 4].includes(level)) throw new Error('Недопустимый уровень оператора.');
     if (level > 0) await this.checkConfiguration();
     const id = uuid(link.player_uuid);
@@ -74,6 +93,7 @@ export class Minecraft {
   }
 
   async change(link, wanted, auth) {
+    if (this.availabilityError) throw this.availabilityError;
     await this.checkConfiguration();
     const before = await this.whitelist();
     const entry = before.find(row => row.uuid === link.player_uuid);

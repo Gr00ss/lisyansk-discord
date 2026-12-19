@@ -121,6 +121,7 @@ const discord = {
 };
 
 const access = new Access({ store, auth, main, test, migration, discord });
+const minecraft = [main, test].filter(Boolean);
 
 async function sync(id, target) {
   try {
@@ -128,12 +129,20 @@ async function sync(id, target) {
     reported.delete(id);
     return true;
   } catch (error) {
-    report(id, error);
+    if (!minecraft.some(server => server.availabilityError === error)) report(id, error);
     return false;
   }
 }
 
 async function reconcile() {
+  await Promise.all(minecraft.map(async server => {
+    try {
+      await server.probe();
+      if (reported.delete(server.label)) console.log(`${server.label}: соединение с Minecraft восстановлено.`);
+    } catch (error) {
+      report(server.label, error);
+    }
+  }));
   // Discord sends the final member chunk or fails the fetch. Only a completed
   // snapshot can authorize removing entries from the test allowlist.
   const members = await guild.members.fetch({ time: 30_000 });
@@ -145,7 +154,7 @@ async function reconcile() {
       ? await member(id) : members.get(id) ?? null;
     await sync(id, target);
   }
-  if (test) {
+  if (test && !test.availabilityError) {
     try {
       const eligibleUuids = new Set(store.all("SELECT discord_id, player_uuid FROM links WHERE state <> 'provisioning'")
         .filter(link => isStaff(members.get(link.discord_id))).map(link => link.player_uuid));
@@ -326,21 +335,25 @@ client.once(Events.ClientReady, async () => {
   try {
     guild = await client.guilds.fetch(settings.guildId);
     await auth.users();
-    for (const server of [main, test].filter(Boolean)) {
-      await server.checkConfiguration();
-      await server.whitelist();
-      await server.checkOperators();
-    }
     await guild.commands.set(commands);
     console.log('Команды Discord зарегистрированы.');
-    const tick = () => serialized(async () => {
+    const heartbeat = async () => {
       if (client.isReady()) await writeFile(healthFile, String(Date.now()));
-      try { await reconcile(); } catch (error) { report('reconcile', error); }
-      if (client.isReady()) await writeFile(healthFile, String(Date.now()));
-    });
+    };
+    await heartbeat();
+    setInterval(() => {
+      void heartbeat().catch(error => report('healthcheck', error));
+    }, 30_000).unref();
+    const tick = async () => {
+      try {
+        await serialized(reconcile);
+      } catch (error) {
+        report('reconcile', error);
+      } finally {
+        setTimeout(() => { void tick(); }, 300_000).unref();
+      }
+    };
     void tick();
-    const timer = setInterval(() => { void tick(); }, 300_000);
-    timer.unref();
   } catch (error) {
     console.error(safeError(error));
     client.destroy();
