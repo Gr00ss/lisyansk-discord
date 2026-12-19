@@ -6,6 +6,7 @@ import {
   SlashCommandBuilder, TextInputBuilder, TextInputStyle, WebhookClient,
 } from 'discord.js';
 import { Access, ApprovalDetailsRequired } from './access.js';
+import { approvalThread } from './applications.js';
 import { config } from './config.js';
 import { FORUM_ID, InputError, PLAYER_ROLE, RELEASE_URL, STAFF_ROLES, isStaff, playerName, uuid } from './identity.js';
 import { readJson } from './migration.js';
@@ -189,7 +190,7 @@ const targetIdOption = command => command.addStringOption(option =>
 const reasonOption = (command, required = false) => command.addStringOption(option =>
   option.setName('причина').setDescription('Причина для журнала модерации').setMaxLength(300).setRequired(required));
 const commands = [
-  targetOption(slash('approve', 'Одобрить анкету в публикации форума')).addStringOption(option =>
+  targetOption(slash('approve', 'Одобрить анкету игрока для основного сервера')).addStringOption(option =>
     option.setName('логин').setDescription('Игровой ник Minecraft на латинице')
       .setMinLength(3).setMaxLength(16).setRequired(true)),
   targetOption(slash('link-staff', 'Привязать профиль администратора для тестового сервера')),
@@ -201,16 +202,8 @@ const commands = [
   slash('credentials', 'Получить личные данные для настройки входа'),
 ];
 
-function currentThread(interaction) {
-  const channel = interaction.channel;
-  if (!channel?.isThread() || channel.parentId !== FORUM_ID || !channel.ownerId) {
-    throw new InputError('Запустите команду в публикации форума анкет.');
-  }
-  return channel;
-}
-
-function modal(interaction, id, scope, name = null) {
-  const details = scope === 'main' ? `:${playerName(name)}` : '';
+function modal(interaction, id, scope, name = null, threadId = null) {
+  const details = scope === 'main' ? `:${playerName(name)}:${threadId}` : '';
   const form = new ModalBuilder()
     .setCustomId(`bind:${scope}:${id}:${interaction.user.id}${details}`)
     .setTitle(scope === 'staff' ? 'Профиль администратора' : 'Проверка игрового профиля');
@@ -238,12 +231,10 @@ async function handle(interaction) {
   if (interaction.guildId !== settings.guildId || !guild) return;
   if (interaction.isButton() && interaction.customId.startsWith('approve-details:')) {
     const [, threadId, id, initiator, name] = interaction.customId.split(':');
-    const thread = currentThread(interaction);
-    if (!isStaff(interaction.member) || initiator !== interaction.user.id ||
-        thread.id !== threadId || thread.ownerId !== id) {
-      throw new InputError('Запустите /approve заново в публикации игрока.');
+    if (!isStaff(interaction.member) || initiator !== interaction.user.id || !threadId) {
+      throw new InputError('Запустите /approve заново для выбранного игрока.');
     }
-    await interaction.showModal(modal(interaction, id, 'main', name));
+    await interaction.showModal(modal(interaction, id, 'main', name, threadId));
     return;
   }
   if (!interaction.isChatInputCommand() && !interaction.isModalSubmit()) return;
@@ -273,18 +264,19 @@ async function handle(interaction) {
     if (!isStaff(actor)) throw new InputError('Команда доступна администрации проекта.');
     if (command === 'approve' || interaction.isModalSubmit()) {
       const direct = command === 'approve';
-      const [, modalScope, modalPlayerId, initiator, encodedName] = interaction.customId?.split(':') ?? [];
+      const [, modalScope, modalPlayerId, initiator, encodedName, modalThreadId] = interaction.customId?.split(':') ?? [];
       if (!direct && (initiator !== actor.id || !['staff', 'main'].includes(modalScope) ||
           (modalScope === 'main' && !encodedName))) throw new InputError('Откройте форму заново.');
       const scope = direct ? 'main' : modalScope;
       const id = direct ? interaction.options.getUser('игрок', true).id : modalPlayerId;
-      const thread = scope === 'main' ? currentThread(interaction) : null;
-      if (thread && thread.ownerId !== id) throw new InputError('Выбранный игрок должен быть автором публикации.');
       const target = await member(id);
       if (!target || target.user.bot) throw new InputError('Автор должен быть участником Discord-сервера.');
       const value = key => interaction.fields.getTextInputValue(key).trim() || null;
       const name = playerName(direct ? interaction.options.getString('логин', true) :
         scope === 'main' ? encodedName : value('name'));
+      const thread = scope === 'main'
+        ? await approvalThread(guild, interaction.channel, id, direct ? null : modalThreadId || interaction.channelId)
+        : null;
       try {
         await access.approve({
           member: target, actor: actor.id, threadId: thread?.id ?? null, scope, name,
