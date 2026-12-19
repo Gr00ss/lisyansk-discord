@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { DAY, InputError, PLAYER_ROLE, isStaff, operatorLevel, password, playerName, uuid } from './identity.js';
 
+export class ApprovalDetailsRequired extends InputError {}
+
 export class Access {
   constructor({ store, auth, main, test, migration, discord }) {
     Object.assign(this, { store, auth, main, test, migration, discord });
   }
 
-  async approve({ member, actor, threadId, name, rpName, selectedUuid, accountId, scope }) {
+  async approve({ member, actor, threadId, name, selectedUuid, accountId, scope }) {
     const id = member.id;
     if (this.store.ban(id)) throw new InputError('У участника действует бан проекта.');
     if ((scope === 'staff') !== isStaff(member)) {
@@ -27,8 +29,8 @@ export class Access {
         }
         await this.auth.verify(existing.name, existing.player_uuid);
         this.store.transaction(() => {
-          this.store.run("UPDATE links SET scope = 'main', thread_id = ?, rp_name = ?, synced = 0 WHERE discord_id = ?",
-            threadId, rpName, id);
+          this.store.run("UPDATE links SET scope = 'main', thread_id = ?, synced = 0 WHERE discord_id = ?",
+            threadId, id);
           this.store.audit('approve_requested', actor, id);
         });
         return;
@@ -43,6 +45,8 @@ export class Access {
           const adoption = await this.checkAdoption(accountId, existing.name, existing.player_uuid, scope);
           this.store.run(`UPDATE links SET account_id = ?, provision_password = NULL,
             read_only_account = ? WHERE discord_id = ?`, accountId, Number(adoption.account.is_admin), id);
+        } else if (!existing.account_id && await this.auth.lookup(existing.name)) {
+          throw new ApprovalDetailsRequired('Ник уже существует в Minecrauth. Подтвердите владельца и укажите ID его аккаунта.');
         }
         return;
       }
@@ -63,7 +67,7 @@ export class Access {
     if (staffAdoption) chosen = uuid(staffAdoption.player.uuid);
     if (reserved && chosen && reserved !== chosen) throw new InputError('За участником уже закреплён другой UUID.');
     if (!reserved && candidates.length > 1 && !chosen) {
-      throw new InputError('У ника несколько старых UUID. Укажите UUID, подтверждённый по данным мира.');
+      throw new ApprovalDetailsRequired('У ника несколько старых UUID. Укажите UUID, подтверждённый по данным мира.');
     }
     if (chosen && !reserved && !candidates.some(profile => profile.uuid === chosen) && !accountId) {
       throw new InputError('Для UUID вне списка миграции укажите ID существующего аккаунта Minecrauth.');
@@ -82,14 +86,14 @@ export class Access {
       if (!staffAdoption) await this.checkAdoption(accountId, name, profileId, scope);
     }
     else if (await this.auth.lookup(name)) {
-      throw new InputError('Ник уже существует в Minecrauth. Подтвердите владельца и укажите ID его аккаунта.');
+      throw new ApprovalDetailsRequired('Ник уже существует в Minecrauth. Подтвердите владельца и укажите ID его аккаунта.');
     }
     this.store.transaction(() => {
       this.store.run('INSERT OR IGNORE INTO reservations VALUES (?,?)', profileId, id);
       this.store.run(`INSERT INTO links
-        (discord_id, account_id, provision_password, player_uuid, name, rp_name, scope, state, thread_id, read_only_account)
-        VALUES (?,?,?,?,?,?,?,'provisioning',?,?)`,
-        id, accountId, accountId ? null : password(), profileId, name, rpName, scope, threadId,
+        (discord_id, account_id, provision_password, player_uuid, name, scope, state, thread_id, read_only_account)
+        VALUES (?,?,?,?,?,?,'provisioning',?,?)`,
+        id, accountId, accountId ? null : password(), profileId, name, scope, threadId,
         Number(Boolean(staffAdoption?.account.is_admin)));
       this.store.audit(scope === 'main' ? 'approve_requested' : 'staff_link_requested', actor, id);
     });

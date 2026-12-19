@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Access } from '../src/access.js';
+import { Access, ApprovalDetailsRequired } from '../src/access.js';
 import { DAY, PLAYER_ROLE, STAFF_ROLES } from '../src/identity.js';
 import { Minecraft } from '../src/minecraft.js';
 import { buildMigration } from '../src/migration.js';
@@ -41,7 +41,7 @@ function fixture(profiles = [{ uuid: old, aliases: ['first'] }]) {
     },
   });
   const approve = (options = {}) => access.approve({
-    member: target, actor: 'admin', threadId: 'thread', name: 'first', rpName: 'First',
+    member: target, actor: 'admin', threadId: 'thread', name: 'first',
     selectedUuid: null, accountId: null, scope: 'main', ...options,
   });
   return { store, target, roles, mainEntries, testEntries, auth, access, approve };
@@ -56,13 +56,35 @@ test('migration preserves aliases and records malformed historical rows for revi
 
 test('approval keeps the old UUID and rejects an ambiguous name without a selection', async () => {
   const f = fixture([{ uuid: old, aliases: ['first'] }, { uuid: alternate, aliases: ['First'] }]);
-  await assert.rejects(f.approve(), /несколько старых UUID/);
+  await assert.rejects(f.approve(), ApprovalDetailsRequired);
   await f.approve({ selectedUuid: old });
   await f.access.sync(f.target.id, f.target);
   assert.equal(f.store.link(f.target.id).player_uuid, old);
   assert.deepEqual([...f.mainEntries], [old]);
   assert.equal(f.testEntries.size, 0);
   assert.equal(f.roles.has(PLAYER_ROLE), true);
+});
+
+test('ordinary approval needs only a Discord member and a nickname to preserve a known UUID', async () => {
+  const f = fixture();
+  await assert.rejects(f.approve({ name: 'Первый' }), /латинских/);
+  assert.equal(f.store.link(f.target.id), undefined);
+  await f.approve();
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.store.link(f.target.id).player_uuid, old);
+  assert.equal(f.store.link(f.target.id).rp_name, null);
+});
+
+test('an existing Minecrauth profile requires explicit account confirmation', async () => {
+  const f = fixture();
+  const account = await f.auth.getOrCreateUser();
+  await f.auth.addPlayer(account.id, 'first', old);
+  await assert.rejects(f.approve(), ApprovalDetailsRequired);
+  assert.equal(f.store.link(f.target.id), undefined);
+  await f.approve({ accountId: account.id });
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.store.link(f.target.id).account_id, account.id);
+  assert.equal(f.store.link(f.target.id).player_uuid, old);
 });
 
 test('an arbitrary existing Minecrauth account cannot be adopted or later purged', async () => {
