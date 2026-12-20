@@ -67,16 +67,39 @@ test('requires ownership of a preexisting login and never renames an already lin
   });
 });
 
-test('credentials use the reset-link lifetime returned by Minecrauth', async () => {
+const createdAt = '2026-12-20T05:00:00.012999Z';
+const setupUpdatedAt = '2026-12-20T05:00:00.013001Z';
+
+test('credentials renew the link for an unchanged legacy account and use the lifetime returned by Minecrauth', async () => {
   const auth = provider();
   auth.publicUrl = 'https://auth.example.invalid';
-  auth.user = async () => ({ id: 'existing', email });
-  auth.request = async () => ({
-    resetUrl: 'https://auth.example.invalid/reset?token=fixture',
-    expiresInSeconds: 86400,
-  });
+  auth.user = async () => ({ id: 'existing', email, created_at: createdAt, updated_at: setupUpdatedAt });
+  let issued = 0;
+  auth.request = async (method, path) => {
+    assert.deepEqual([method, path], ['POST', '/admin/users/existing/reset-token']);
+    return { resetUrl: `${auth.publicUrl}/reset?token=fixture-${++issued}`, expiresInSeconds: 86400 };
+  };
   const before = Math.floor(Date.now() / 1000);
-  const { expiresAt } = await auth.claim('existing');
+  const initial = await auth.claim('existing', null);
+  const renewed = await auth.claim('existing', setupUpdatedAt);
   const after = Math.floor(Date.now() / 1000);
-  assert.ok(expiresAt >= before + 86400 && expiresAt <= after + 86400);
+  assert.notEqual(renewed.url, initial.url);
+  assert.equal(renewed.email, email);
+  assert.ok(renewed.expiresAt >= before + 86400 && renewed.expiresAt <= after + 86400);
+});
+
+test('credentials do not issue a reset link after setup or for an adopted account', async () => {
+  const auth = provider();
+  const unchanged = { id: 'existing', created_at: createdAt, updated_at: setupUpdatedAt };
+  auth.request = async () => assert.fail('A reset token would replace a configured password');
+
+  auth.user = async () => ({ ...unchanged, updated_at: '2026-12-20T05:02:00Z' });
+  assert.equal(await auth.claim('existing', setupUpdatedAt), null);
+  assert.equal(await auth.claim('existing', null), null);
+
+  auth.user = async () => ({ ...unchanged, game_password_set: true });
+  assert.equal(await auth.claim('existing', setupUpdatedAt), null);
+
+  auth.user = async () => unchanged;
+  assert.equal(await auth.claim('existing', ''), null);
 });

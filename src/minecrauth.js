@@ -83,9 +83,18 @@ export class Minecrauth {
     return this.request('DELETE', this.userPath(id), undefined, { missing: true });
   }
 
-  async claim(id) {
+  async claim(id, setupUpdatedAt) {
     const account = await this.user(id);
     if (!account || account.blocked || account.is_admin) throw new Error('Учётные данные Minecrauth недоступны.');
+    // Minecrauth exposes a flag for the separate game password, but only timestamps for the account password.
+    const updatedAt = Date.parse(account.updated_at);
+    const createdAt = Date.parse(account.created_at);
+    // Older links lack the original updated_at. Minecrauth sets both timestamps together at account creation.
+    const unchanged = setupUpdatedAt == null
+      ? updatedAt >= createdAt && updatedAt - createdAt <= 1
+      : Number.isFinite(updatedAt) && account.updated_at === setupUpdatedAt;
+    if (account.game_password_set || !unchanged) return null;
+
     const { resetUrl, expiresInSeconds } = await this.request('POST', this.userPath(id, '/reset-token'));
     const url = new URL(resetUrl);
     if (url.origin !== this.publicUrl || !url.searchParams.has('token')) {
@@ -94,6 +103,6 @@ export class Minecrauth {
     const expiresAt = Number.isSafeInteger(expiresInSeconds) && expiresInSeconds > 0
       ? Math.floor(Date.now() / 1000) + expiresInSeconds
       : null;
-    return { email: account.email, url: url.href, expiresAt, hasGamePassword: account.game_password_set };
+    return { email: account.email, url: url.href, expiresAt };
   }
 }

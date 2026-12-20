@@ -83,9 +83,9 @@ export class Access {
     this.store.transaction(() => {
       this.store.run('INSERT OR IGNORE INTO reservations VALUES (?,?)', profileId, id);
       this.store.run(`INSERT INTO links
-        (discord_id, account_id, provision_password, player_uuid, name, scope, state, thread_id, read_only_account)
-        VALUES (?,?,?,?,?,?,'provisioning',?,?)`,
-        id, accountId, accountId ? null : password(), profileId, name, scope, threadId,
+        (discord_id, account_id, provision_password, setup_account_updated_at, player_uuid, name, scope, state, thread_id, read_only_account)
+        VALUES (?,?,?,?,?,?,?,'provisioning',?,?)`,
+        id, accountId, accountId ? null : password(), accountId ? '' : null, profileId, name, scope, threadId,
         Number(Boolean(staffAdoption?.account.is_admin)));
       this.store.audit(scope === 'main' ? 'approve_requested' : 'staff_link_requested', actor, id);
     });
@@ -117,9 +117,9 @@ export class Access {
     if (!accountMissing && !adoption) return;
 
     this.store.transaction(() => {
-      this.store.run(`UPDATE links SET account_id = ?, provision_password = ?, read_only_account = ?,
+      this.store.run(`UPDATE links SET account_id = ?, provision_password = ?, setup_account_updated_at = ?, read_only_account = ?,
         state = 'provisioning', role_granted = 0, synced = 0, dm_pending = 0 WHERE discord_id = ?`,
-        adoption?.account.id ?? null, adoption ? null : password(),
+        adoption?.account.id ?? null, adoption ? null : password(), adoption ? '' : null,
         Number(Boolean(adoption?.account.is_admin)), link.discord_id);
       if (accountMissing) this.store.audit('deleted_account_recovery', actor, link.discord_id);
     });
@@ -158,7 +158,8 @@ export class Access {
       throw new InputError('Для привязки нужен действующий игровой аккаунт Minecrauth без прав администратора.');
     }
     if (!link.account_id) {
-      this.store.run('UPDATE links SET account_id = ?, provision_password = NULL WHERE discord_id = ?', account.id, link.discord_id);
+      this.store.run(`UPDATE links SET account_id = ?, provision_password = NULL, setup_account_updated_at = ?
+        WHERE discord_id = ?`, account.id, account.updated_at ?? '', link.discord_id);
     }
     const players = await this.auth.players(account.id);
     if (!link.read_only_account && !players.length && !providerProfile) {

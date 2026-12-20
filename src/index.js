@@ -2,8 +2,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, Client, escapeMarkdown, Events, GatewayIntentBits, MessageFlags, ModalBuilder,
-  SlashCommandBuilder, TextInputBuilder, TextInputStyle, WebhookClient,
+  ActionRowBuilder, ApplicationIntegrationType, ButtonBuilder, ButtonStyle, Client, escapeMarkdown, Events,
+  GatewayIntentBits, InteractionContextType, MessageFlags, ModalBuilder, SlashCommandBuilder,
+  TextInputBuilder, TextInputStyle, WebhookClient,
 } from 'discord.js';
 import { Access, ApprovalDetailsRequired } from './access.js';
 import { approvalThread } from './applications.js';
@@ -62,18 +63,18 @@ async function member(id) {
   }
 }
 
-async function credentials(link) {
-  const claim = await auth.claim(link.account_id);
+async function credentials(link, renewal = false) {
+  const claim = await auth.claim(link.account_id, link.setup_account_updated_at);
+  if (!claim) return null;
   const login = escapeMarkdown(claim.email.replace(/@lisyansk\.xyz$/i, ''));
-  const gamePasswordNote = claim.hasGamePassword
-    ? '\nВ Minecrauth уже установлен отдельный игровой пароль. В настройках аккаунта задайте новый игровой пароль для лаунчера.'
-    : '';
-  const expiry = claim.expiresAt ? ` (действует до <t:${claim.expiresAt}:f>)` : '';
+  const loginLine = `Ваш логин для авторизации в лаунчере: **${login}**`;
+  const expiry = claim.expiresAt ? `до <t:${claim.expiresAt}:f>` : 'до часа';
   return {
-    content: `Ник Minecraft: **${link.name}**\nВаш логин для авторизации в Minecrauth: **${login}**\n` +
-      `Настройте пароль по одноразовой ссылке${expiry}: <${claim.url}>${gamePasswordNote}\n` +
-      'Если ссылка просрочилась, зайдите в свою анкету и напишите `/credentials`.\n' +
-      `Скачать лаунчер: <${RELEASE_URL}>`,
+    content: renewal
+      ? `${loginLine}\nСгенерирована новая ссылка для установки пароля: <${claim.url}>`
+      : `${loginLine}\nНастройте пароль по одноразовой ссылке (действует ${expiry}): <${claim.url}>\n` +
+        `Скачать лаунчер: <${RELEASE_URL}>\n` +
+        'Если ссылка просрочилась, напишите мне `/credentials`',
     allowedMentions: noMentions,
     flags: MessageFlags.SuppressEmbeds,
   };
@@ -94,6 +95,7 @@ const discord = {
   },
   async sendCredentials(target, link) {
     const message = await credentials(link);
+    if (!message) return;
     try {
       await target.send(message);
       store.audit('credentials_dm', null, target.id);
@@ -199,6 +201,7 @@ const targetIdOption = command => command.addStringOption(option =>
   option.setName('discord-id').setDescription('ID аккаунта, в том числе после выхода из Discord'));
 const reasonOption = (command, required = false) => command.addStringOption(option =>
   option.setName('причина').setDescription('Причина для журнала модерации').setMaxLength(300).setRequired(required));
+const credentialsCommand = slash('credentials', 'Обновить ссылку для установки пароля');
 const commands = [
   targetOption(slash('approve', 'Одобрить анкету игрока для основного сервера')).addStringOption(option =>
     option.setName('логин').setDescription('Игровой ник Minecraft на латинице')
@@ -209,7 +212,7 @@ const commands = [
   targetOption(slash('restore', 'Вернуть отозванный доступ к основному серверу')),
   targetIdOption(targetOption(reasonOption(slash('ban', 'Заблокировать аккаунт на проекте'), true), false)),
   targetIdOption(targetOption(reasonOption(slash('unban', 'Снять бан проекта')), false)),
-  slash('credentials', 'Получить личные данные для настройки входа'),
+  credentialsCommand.toJSON(),
 ];
 
 function modal(interaction, id, scope, name = null, threadId = null) {
@@ -238,7 +241,9 @@ function targetId(interaction) {
 }
 
 async function handle(interaction) {
-  if (interaction.guildId !== settings.guildId || !guild) return;
+  const credentialsInDm = interaction.context === InteractionContextType.BotDM &&
+    interaction.isChatInputCommand() && interaction.commandName === 'credentials';
+  if (!guild || (interaction.guildId !== settings.guildId && !credentialsInDm)) return;
   if (interaction.isButton() && interaction.customId.startsWith('approve-details:')) {
     const [, threadId, id, initiator, name] = interaction.customId.split(':');
     if (!isStaff(interaction.member) || initiator !== interaction.user.id || !threadId) {
@@ -271,7 +276,9 @@ async function handle(interaction) {
       if (link.read_only_account) {
         throw new InputError('Для этого профиля используй существующие данные входа Minecrauth.');
       }
-      await interaction.editReply(await credentials(link));
+      const message = await credentials(link, true);
+      if (!message) throw new InputError('Вы уже задали пароль. Используйте его для входа в лаунчер.');
+      await interaction.editReply(message);
       return;
     }
     if (!isStaff(actor)) throw new InputError('Команда доступна администрации проекта.');
@@ -371,6 +378,9 @@ client.once(Events.ClientReady, async () => {
   try {
     guild = await client.guilds.fetch(settings.guildId);
     await auth.users();
+    await client.application.commands.create(credentialsCommand
+      .setContexts(InteractionContextType.BotDM)
+      .setIntegrationTypes(ApplicationIntegrationType.GuildInstall));
     await guild.commands.set(commands);
     console.log('Команды Discord зарегистрированы.');
     const heartbeat = async () => {

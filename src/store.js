@@ -10,6 +10,7 @@ export class Store {
         discord_id TEXT PRIMARY KEY,
         account_id TEXT UNIQUE,
         provision_password TEXT,
+        setup_account_updated_at TEXT,
         player_uuid TEXT NOT NULL UNIQUE,
         name TEXT NOT NULL COLLATE NOCASE UNIQUE,
         rp_name TEXT,
@@ -53,6 +54,9 @@ export class Store {
     const linkColumns = new Set(this.all('PRAGMA table_info(links)').map(column => column.name));
     if (!linkColumns.has('read_only_account')) {
       this.db.exec('ALTER TABLE links ADD COLUMN read_only_account INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!linkColumns.has('setup_account_updated_at')) {
+      this.db.exec('ALTER TABLE links ADD COLUMN setup_account_updated_at TEXT');
     }
     if (!linkColumns.has('approval_notice_pending')) {
       this.db.exec('ALTER TABLE links ADD COLUMN approval_notice_pending INTEGER NOT NULL DEFAULT 0');
