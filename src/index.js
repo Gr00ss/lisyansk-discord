@@ -71,6 +71,7 @@ async function credentials(link) {
   return {
     content: `Ник Minecraft: **${link.name}**\nЛогин Minecrauth: \`${claim.email}\`\n` +
       `Настройте пароль по одноразовой ссылке${expiry}: <${claim.url}>${gamePasswordNote}\n` +
+      'Если ссылка просрочилась, зайдите в свою анкету и напишите `/credentials`.\n' +
       `Скачать лаунчер: <${RELEASE_URL}>`,
     allowedMentions: noMentions,
     flags: MessageFlags.SuppressEmbeds,
