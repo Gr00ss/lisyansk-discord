@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Access, ApprovalDetailsRequired } from '../src/access.js';
-import { DAY, PLAYER_ROLE, STAFF_ROLES } from '../src/identity.js';
+import { DAY, PLAYER_ROLE, STAFF_ROLES, offlinePlayerUuid, password } from '../src/identity.js';
 import { Minecraft } from '../src/minecraft.js';
-import { buildMigration } from '../src/migration.js';
 import { Store } from '../src/store.js';
 
-const old = '12345678-1234-3234-8234-1234567890ab';
+const old = offlinePlayerUuid('first');
 const alternate = '12345678-1234-3234-8234-1234567890ac';
 
-function fixture(profiles = [{ uuid: old, aliases: ['first'] }]) {
+function fixture() {
   const store = new Store(':memory:');
   const roles = new Map();
   const target = { id: '123456789012345678', roles: { cache: roles } };
@@ -30,7 +29,7 @@ function fixture(profiles = [{ uuid: old, aliases: ['first'] }]) {
   const server = entries => ({
     change: async (link, allowed) => allowed ? entries.add(link.player_uuid) : entries.delete(link.player_uuid),
   });
-  const access = new Access({ store, auth, main: server(mainEntries), test: server(testEntries), migration: profiles,
+  const access = new Access({ store, auth, main: server(mainEntries), test: server(testEntries),
     discord: {
       playerRole: async (member, allowed) => {
         if (member && allowed) roles.set(PLAYER_ROLE, true);
@@ -42,31 +41,24 @@ function fixture(profiles = [{ uuid: old, aliases: ['first'] }]) {
   });
   const approve = (options = {}) => access.approve({
     member: target, actor: 'admin', threadId: 'thread', name: 'first',
-    selectedUuid: null, accountId: null, scope: 'main', ...options,
+    accountId: null, ...options,
   });
-  return { store, target, roles, mainEntries, testEntries, auth, access, approve,
+  const legacyStaffLink = ({ accountId = null, profileId = old, readOnly = false } = {}) => {
+    store.run('INSERT INTO reservations (player_uuid, discord_id) VALUES (?,?)', profileId, target.id);
+    store.run(`INSERT INTO links (discord_id, account_id, provision_password, player_uuid, name, scope, state, read_only_account)
+      VALUES (?, ?, ?, ?, 'first', 'staff', 'provisioning', ?)`,
+    target.id, accountId, accountId ? null : password(), profileId, Number(readOnly));
+  };
+  return { store, target, roles, mainEntries, testEntries, auth, access, approve, legacyStaffLink,
     removePlayer: name => gameProfiles.delete(name) };
 }
 
-test('migration preserves aliases and records malformed historical rows for review', () => {
-  const migration = buildMigration([{ uuid: old, name: 'first' }], [{ uuid: old, name: 'First' }],
-    { [alternate]: 'not a nickname' });
-  assert.deepEqual(migration.profiles[0].aliases, ['first', 'First']);
-  assert.equal(migration.invalid[0].uuid, alternate);
+test('offline player UUIDs match Minecraft and use the exact nickname case', () => {
+  assert.equal(offlinePlayerUuid('Notch'), 'b50ad385-829d-3141-a216-7e7d7539ba7f');
+  assert.notEqual(offlinePlayerUuid('Notch'), offlinePlayerUuid('notch'));
 });
 
-test('approval keeps the old UUID and rejects an ambiguous name without a selection', async () => {
-  const f = fixture([{ uuid: old, aliases: ['first'] }, { uuid: alternate, aliases: ['First'] }]);
-  await assert.rejects(f.approve(), ApprovalDetailsRequired);
-  await f.approve({ selectedUuid: old });
-  await f.access.sync(f.target.id, f.target);
-  assert.equal(f.store.link(f.target.id).player_uuid, old);
-  assert.deepEqual([...f.mainEntries], [old]);
-  assert.equal(f.testEntries.size, 0);
-  assert.equal(f.roles.has(PLAYER_ROLE), true);
-});
-
-test('ordinary approval needs only a Discord member and a nickname to preserve a known UUID', async () => {
+test('ordinary approval needs only a Discord member and a nickname to generate the offline UUID', async () => {
   const f = fixture();
   await assert.rejects(f.approve({ name: 'Первый' }), /латинских/);
   assert.equal(f.store.link(f.target.id), undefined);
@@ -74,6 +66,43 @@ test('ordinary approval needs only a Discord member and a nickname to preserve a
   await f.access.sync(f.target.id, f.target);
   assert.equal(f.store.link(f.target.id).player_uuid, old);
   assert.equal(f.store.link(f.target.id).rp_name, null);
+});
+
+test('a UUID corrected in Minecrauth replaces the managed OP and whitelist entries', async () => {
+  const f = fixture();
+  f.roles.set(STAFF_ROLES[0], true);
+  const operatorCalls = [];
+  for (const [label, server] of [['MAIN', f.access.main], ['TEST', f.access.test]]) {
+    Object.assign(server, { label, operatorSync: true,
+      setOperator: async (link, level) => operatorCalls.push([label, link.player_uuid, level]) });
+  }
+  await f.approve();
+  await f.access.sync(f.target.id, f.target);
+  await f.auth.addPlayer('account', 'first', alternate);
+  const changeTest = f.access.test.change;
+  f.access.test.change = async () => { throw new Error('test is offline'); };
+  await assert.rejects(f.access.sync(f.target.id, f.target), /test is offline/);
+  assert.equal(f.store.link(f.target.id).player_uuid, old);
+
+  f.access.test.change = changeTest;
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.store.link(f.target.id).player_uuid, alternate);
+  assert.equal(f.store.get('SELECT player_uuid FROM reservations WHERE discord_id = ?', f.target.id).player_uuid, alternate);
+  assert.deepEqual([...f.mainEntries], [alternate]);
+  assert.deepEqual([...f.testEntries], [alternate]);
+  assert.deepEqual(operatorCalls, [[old, 2], [old, 0], [alternate, 2]].flatMap(([id, level]) =>
+    ['MAIN', 'TEST'].map(label => [label, id, level])));
+});
+
+test('a manually corrected UUID cannot take over a different member’s reserved UUID', async () => {
+  const f = fixture();
+  await f.approve();
+  await f.access.sync(f.target.id, f.target);
+  f.store.run('INSERT INTO reservations (player_uuid, discord_id) VALUES (?,?)', alternate, 'other');
+  await f.auth.addPlayer('account', 'first', alternate);
+  await assert.rejects(f.access.sync(f.target.id, f.target), /UUID уже закреплён/);
+  assert.equal(f.store.link(f.target.id).player_uuid, old);
+  assert.deepEqual([...f.mainEntries], [old]);
 });
 
 test('main approval creates a normal Minecrauth account for a staff member and syncs both servers', async () => {
@@ -179,7 +208,7 @@ test('approval recreates a deleted Minecrauth account without changing the saved
   await f.auth.deleteUser();
   await assert.rejects(f.access.sync(f.target.id, f.target), /профиль Minecrauth недоступен/);
   assert.equal(f.store.link(f.target.id).state, 'active');
-  await assert.rejects(f.approve({ name: 'another' }), /закреплены ник и UUID/);
+  await assert.rejects(f.approve({ name: 'another' }), /закреплён ник/);
   await f.approve();
   assert.equal(f.store.link(f.target.id).state, 'provisioning');
   assert.equal(f.store.link(f.target.id).account_id, null);
@@ -200,7 +229,7 @@ for (const missingAccountId of [false, true]) {
     f.roles.set(STAFF_ROLES[0], true);
     const account = await f.auth.getOrCreateUser();
     account.id = 'deleted-account';
-    await f.approve({ scope: 'staff', threadId: null });
+    f.legacyStaffLink();
     await f.access.sync(f.target.id, f.target);
     await f.auth.deleteUser();
     if (missingAccountId) f.store.run('UPDATE links SET account_id = NULL WHERE discord_id = ?', f.target.id);
@@ -230,7 +259,8 @@ for (const scope of ['main', 'staff']) {
   test(`approval restores a missing player profile from a ${scope} link in the same account`, async () => {
     const f = fixture();
     f.roles.set(STAFF_ROLES[0], true);
-    await f.approve({ scope, threadId: scope === 'staff' ? null : 'thread' });
+    if (scope === 'staff') f.legacyStaffLink();
+    else await f.approve();
     await f.access.sync(f.target.id, f.target);
     assert.ok(f.removePlayer('first'));
     f.auth.getOrCreateUser = () => assert.fail('Restoration must keep the original account');
@@ -326,7 +356,7 @@ test('unban before deletion restores the same account; after deletion the UUID s
 test('test access follows either staff role without writing main access', async () => {
   const f = fixture();
   f.roles.set(STAFF_ROLES[1], true);
-  await f.approve({ scope: 'staff', threadId: null });
+  f.legacyStaffLink();
   await f.access.sync(f.target.id, f.target);
   assert.equal(f.mainEntries.size, 0);
   assert.equal(f.testEntries.has(old), true);
@@ -335,7 +365,7 @@ test('test access follows either staff role without writing main access', async 
   assert.equal(f.testEntries.size, 0);
 });
 
-test('staff can link an existing privileged profile without changing credentials or the main server', async () => {
+test('a legacy privileged staff link retains test access and protects its credentials', async () => {
   const f = fixture();
   f.roles.set(STAFF_ROLES[0], true);
   const account = await f.auth.getOrCreateUser();
@@ -347,7 +377,7 @@ test('staff can link an existing privileged profile without changing credentials
   f.auth.deleteUser = () => assert.fail('Privileged accounts must never be deleted by the bot');
   f.access.discord.sendCredentials = () => assert.fail('Privileged credentials must never be reset');
 
-  await f.approve({ scope: 'staff', threadId: null, accountId: account.id });
+  f.legacyStaffLink({ accountId: account.id, profileId: alternate, readOnly: true });
   await f.access.sync(f.target.id, f.target);
   const link = f.store.link(f.target.id);
   assert.equal(link.read_only_account, 1);
@@ -360,7 +390,7 @@ test('staff can link an existing privileged profile without changing credentials
   await f.access.sync(f.target.id, f.target);
   assert.equal(f.testEntries.size, 0);
   assert.throws(() => f.access.ban(f.target.id, 'admin', 'reason'), /только доступом на тестовый/);
-  await assert.rejects(f.approve(), /только для доступа к тестовому/);
+  await assert.rejects(f.approve(), /только на тестовом сервере/);
 });
 
 test('approval on the main server rejects a Minecrauth administrator account', async () => {
@@ -368,7 +398,7 @@ test('approval on the main server rejects a Minecrauth administrator account', a
   const account = await f.auth.getOrCreateUser();
   account.is_admin = true;
   await f.auth.addPlayer(account.id, 'first', old);
-  await assert.rejects(f.approve({ accountId: account.id }), /только для тестового сервера/);
+  await assert.rejects(f.approve({ accountId: account.id }), /без прав администратора/);
   assert.equal(f.store.link(f.target.id), undefined);
 });
 
@@ -383,7 +413,7 @@ test('operator levels follow staff roles on both servers and revoke by stored UU
     });
   }
   f.roles.set(STAFF_ROLES[0], true);
-  await f.approve({ scope: 'staff', threadId: null });
+  f.legacyStaffLink();
   await f.access.sync(f.target.id, f.target);
   f.roles.set(STAFF_ROLES[1], true);
   await f.access.sync(f.target.id, f.target);
@@ -410,7 +440,7 @@ test('a stopped test server does not block operator sync on the main server', as
     setOperator: async () => { throw offline; },
     change: async () => { throw offline; },
   });
-  await f.approve({ scope: 'staff', threadId: null });
+  f.legacyStaffLink();
   await assert.rejects(f.access.sync(f.target.id, f.target), /test RCON unavailable/);
   const permissions = f.store.all('SELECT server, applied_level FROM managed_operators ORDER BY server');
   assert.deepEqual(permissions.map(row => [row.server, row.applied_level]), [['MAIN', 4], ['TEST', 0]]);
@@ -432,4 +462,23 @@ test('a later successful RCON probe resumes writes after a Minecraft outage', as
   await server.probe();
   assert.equal(server.availabilityError, null);
   await server.change(link, true);
+});
+
+test('whitelist replacement uses exact UUIDs even when both entries have the same name', async () => {
+  const server = new Minecraft({ label: 'MAIN' });
+  const entries = new Map([[old, { uuid: old, name: 'first' }]]);
+  server.checkConfiguration = async () => {};
+  server.whitelist = async () => [...entries.values()];
+  server.profiles = async () => [];
+  server.send = async command => {
+    if (command === 'lisyanskwhitelist ping') return 'LISYANSK_WHITELIST 1';
+    const [, id, allowed, name] = command.match(/^lisyanskwhitelist (\S+) (true|false) (\w+)$/);
+    if (allowed === 'true') entries.set(id, { uuid: id, name });
+    else entries.delete(id);
+    return `LISYANSK_WHITELIST ${id} ${allowed}`;
+  };
+  const auth = { verify: async (name, id) => assert.deepEqual([name, id], ['first', alternate]) };
+  await server.change({ player_uuid: alternate, name: 'first' }, true, auth);
+  await server.change({ player_uuid: old, name: 'first' }, false, auth);
+  assert.deepEqual(await server.whitelist(), [{ uuid: alternate, name: 'first' }]);
 });

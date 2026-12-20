@@ -17,7 +17,6 @@ test('the legacy default uses the configured project domain for new game logins'
   const env = {
     DISCORD_GUILD_ID: discordId,
     DISCORD_TOKEN: 'test',
-    MIGRATION_FILE: 'migration.json',
     MINECRAUTH_INTERNAL_URL: 'http://127.0.0.1:25585',
     MINECRAUTH_PUBLIC_URL: 'https://auth.example.invalid',
     MINECRAUTH_ADMIN_EMAIL: 'admin@example.invalid',

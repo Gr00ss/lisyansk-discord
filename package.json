@@ -6,8 +6,7 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --test",
-    "migration": "node src/migration.js"
+    "test": "node --test"
   },
   "dependencies": {
     "discord.js": "14.28.1",

@@ -9,18 +9,12 @@ import {
 import { Access, ApprovalDetailsRequired } from './access.js';
 import { approvalThread } from './applications.js';
 import { config } from './config.js';
-import { FORUM_ID, InputError, PLAYER_ROLE, RELEASE_URL, STAFF_LOG_CHANNEL_ID, STAFF_ROLES, isStaff, playerName, uuid } from './identity.js';
-import { readJson } from './migration.js';
+import { FORUM_ID, InputError, PLAYER_ROLE, RELEASE_URL, STAFF_LOG_CHANNEL_ID, STAFF_ROLES, isStaff, playerName } from './identity.js';
 import { Minecrauth } from './minecrauth.js';
 import { Minecraft } from './minecraft.js';
 import { DISCORD_AUDIT_TITLES, Store } from './store.js';
 
 const settings = config();
-const { profiles: migration } = await readJson(settings.migration);
-if (!Array.isArray(migration) || migration.some(item => uuid(item.uuid) !== item.uuid ||
-    !Array.isArray(item.aliases) || !item.aliases.length || item.aliases.some(name => typeof name !== 'string'))) {
-  throw new Error('Проверьте файл MIGRATION_FILE.');
-}
 await mkdir(dirname(settings.database), { recursive: true, mode: 0o700 });
 const store = new Store(settings.database);
 const auth = new Minecrauth(settings.auth);
@@ -132,7 +126,7 @@ const discord = {
   },
 };
 
-const access = new Access({ store, auth, main, test, migration, discord });
+const access = new Access({ store, auth, main, test, discord });
 const minecraft = [main, test].filter(Boolean);
 
 async function sync(id, target, options) {
@@ -229,7 +223,6 @@ const commands = [
   targetOption(slash('approve', 'Одобрить анкету игрока для основного сервера')).addStringOption(option =>
     option.setName('логин').setDescription('Игровой ник Minecraft на латинице')
       .setMinLength(3).setMaxLength(16).setRequired(true)),
-  targetOption(slash('link-staff', 'Привязать профиль администратора для тестового сервера')),
   reasonOption(targetOption(slash('revoke', 'Отозвать доступ к основному серверу')).addIntegerOption(option =>
     option.setName('дни').setDescription('Срок отзыва. Без срока отзыв бессрочный.').setMinValue(1).setMaxValue(3650))),
   targetOption(slash('restore', 'Вернуть отозванный доступ к основному серверу')),
@@ -238,20 +231,13 @@ const commands = [
   credentialsCommand.toJSON(),
 ];
 
-function modal(interaction, id, scope, name = null, threadId = null) {
-  const details = scope === 'main' ? `:${playerName(name)}:${threadId}` : '';
-  const form = new ModalBuilder()
-    .setCustomId(`bind:${scope}:${id}:${interaction.user.id}${details}`)
-    .setTitle(scope === 'staff' ? 'Профиль администратора' : 'Проверка игрового профиля');
-  const field = (key, label, max, required) => new ActionRowBuilder().addComponents(
-    new TextInputBuilder().setCustomId(key).setLabel(label).setMaxLength(max)
-      .setStyle(TextInputStyle.Short).setRequired(required));
-  if (scope === 'staff') form.addComponents(field('name', 'Точный ник Minecraft', 16, true));
-  form.addComponents(
-    field('uuid', 'UUID для старого или существующего профиля', 36, false),
-    field('account', 'ID существующего аккаунта Minecrauth', 80, false),
-  );
-  return form;
+function accountModal(interaction, id, name, threadId) {
+  return new ModalBuilder()
+    .setCustomId(`bind:main:${id}:${interaction.user.id}:${playerName(name)}:${threadId}`)
+    .setTitle('Проверка аккаунта Minecrauth')
+    .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder()
+      .setCustomId('account').setLabel('ID существующего аккаунта Minecrauth').setMaxLength(80)
+      .setStyle(TextInputStyle.Short).setRequired(true)));
 }
 
 function targetId(interaction) {
@@ -273,19 +259,13 @@ async function handle(interaction) {
     if (!isStaff(interaction.member) || initiator !== interaction.user.id || !threadId) {
       throw new InputError('Запустите /approve заново для выбранного игрока.');
     }
-    await interaction.showModal(modal(interaction, id, 'main', name, threadId));
+    await interaction.showModal(accountModal(interaction, id, name, threadId));
     return;
   }
   if (!interaction.isChatInputCommand() && !interaction.isModalSubmit()) return;
-  if (interaction.isModalSubmit() && !interaction.customId.startsWith('bind:')) return;
+  if (interaction.isModalSubmit() && !interaction.customId.startsWith('bind:main:')) return;
   const command = interaction.commandName;
   if (command === 'resetpassword' && !botDm) throw new InputError('Запустите /resetpassword в личных сообщениях бота.');
-  if (command === 'link-staff') {
-    if (!isStaff(interaction.member)) throw new InputError('Команда доступна администрации проекта.');
-    const id = interaction.options.getUser('игрок', true).id;
-    await interaction.showModal(modal(interaction, id, 'staff'));
-    return;
-  }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   return serialized(async () => {
     const actor = await member(interaction.user.id);
@@ -328,23 +308,19 @@ async function handle(interaction) {
     if (!isStaff(actor)) throw new InputError('Команда доступна администрации проекта.');
     if (command === 'approve' || interaction.isModalSubmit()) {
       const direct = command === 'approve';
-      const [, modalScope, modalPlayerId, initiator, encodedName, modalThreadId] = interaction.customId?.split(':') ?? [];
-      if (!direct && (initiator !== actor.id || !['staff', 'main'].includes(modalScope) ||
-          (modalScope === 'main' && !encodedName))) throw new InputError('Откройте форму заново.');
-      const scope = direct ? 'main' : modalScope;
+      const [, , modalPlayerId, initiator, encodedName, modalThreadId] = interaction.customId?.split(':') ?? [];
+      if (!direct && (initiator !== actor.id || !encodedName || !modalThreadId)) {
+        throw new InputError('Откройте форму заново.');
+      }
       const id = direct ? interaction.options.getUser('игрок', true).id : modalPlayerId;
       const target = await member(id);
       if (!target || target.user.bot) throw new InputError('Автор должен быть участником Discord-сервера.');
-      const value = key => interaction.fields.getTextInputValue(key).trim() || null;
-      const name = playerName(direct ? interaction.options.getString('логин', true) :
-        scope === 'main' ? encodedName : value('name'));
-      const thread = scope === 'main'
-        ? await approvalThread(guild, interaction.channel, id, direct ? null : modalThreadId || interaction.channelId)
-        : null;
+      const name = playerName(direct ? interaction.options.getString('логин', true) : encodedName);
+      const thread = await approvalThread(guild, interaction.channel, id, direct ? null : modalThreadId);
       try {
         await access.approve({
-          member: target, actor: actor.id, threadId: thread?.id ?? null, scope, name,
-          selectedUuid: direct ? null : value('uuid'), accountId: direct ? null : value('account'),
+          member: target, actor: actor.id, threadId: thread.id, name,
+          accountId: direct ? null : interaction.fields.getTextInputValue('account').trim() || null,
         });
       } catch (error) {
         if (!direct || !(error instanceof ApprovalDetailsRequired)) throw error;
@@ -357,11 +333,10 @@ async function handle(interaction) {
         return;
       }
       await sync(id, target);
-      const serverEnabled = scope === 'main' ? main : test;
       const link = store.link(id);
-      const reason = reported.get(id) ?? reported.get(serverEnabled?.label);
+      const reason = reported.get(id) ?? reported.get(main?.label);
       const result = link?.synced ? 'Доступ подтверждён.' :
-        serverEnabled ? `Заявка сохранена. ${link?.state === 'provisioning' ? 'Проверка игрового профиля' : 'Выдача доступа'} ещё не завершена.${reason ? ` ${reason}` : ''}` :
+        main ? `Заявка сохранена. ${link?.state === 'provisioning' ? 'Проверка игрового профиля' : 'Выдача доступа'} ещё не завершена.${reason ? ` ${reason}` : ''}` :
           'Заявка сохранена. Роль и допуск будут выданы после включения синхронизации сервера.';
       await interaction.editReply(result);
       return;

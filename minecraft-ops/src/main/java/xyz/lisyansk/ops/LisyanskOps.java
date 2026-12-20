@@ -1,6 +1,7 @@
 package xyz.lisyansk.ops;
 
 import com.mojang.authlib.GameProfile;
+import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
@@ -14,6 +15,8 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.server.players.ServerOpList;
 import net.minecraft.server.players.ServerOpListEntry;
+import net.minecraft.server.players.UserWhiteList;
+import net.minecraft.server.players.UserWhiteListEntry;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
@@ -38,6 +41,36 @@ public final class LisyanskOps {
                         setLevel(context.getSource(), UuidArgument.getUuid(context, "uuid"),
                             IntegerArgumentType.getInteger(context, "level"),
                             StringArgumentType.getString(context, "name")))))));
+        event.getDispatcher().register(Commands.literal("lisyanskwhitelist")
+            .requires(source -> source.getEntity() == null && source.hasPermission(4))
+            .then(Commands.literal("ping").executes(context -> {
+                context.getSource().sendSuccess(() -> Component.literal("LISYANSK_WHITELIST 1"), false);
+                return 1;
+            }))
+            .then(Commands.argument("uuid", UuidArgument.uuid())
+                .then(Commands.argument("allowed", BoolArgumentType.bool())
+                    .then(Commands.argument("name", StringArgumentType.word()).executes(context ->
+                        setWhitelist(context.getSource(), UuidArgument.getUuid(context, "uuid"),
+                            BoolArgumentType.getBool(context, "allowed"),
+                            StringArgumentType.getString(context, "name")))))));
+    }
+
+    private int setWhitelist(CommandSourceStack source, UUID id, boolean allowed, String name)
+        throws CommandSyntaxException {
+        if (!name.matches("[A-Za-z0-9_]{3,16}") || !source.getServer().usesAuthentication()) {
+            throw new SimpleCommandExceptionType(Component.literal("Whitelist changes require online mode and a valid profile name")).create();
+        }
+        UserWhiteList whitelist = source.getServer().getPlayerList().getWhiteList();
+        GameProfile profile = new GameProfile(id, name);
+        boolean present = whitelist.isWhiteListed(profile);
+        if (allowed && !present) {
+            whitelist.add(new UserWhiteListEntry(profile));
+        } else if (!allowed && present) {
+            whitelist.remove(profile);
+            source.getServer().kickUnlistedPlayers(source);
+        }
+        source.sendSuccess(() -> Component.literal("LISYANSK_WHITELIST " + id + " " + allowed), false);
+        return 1;
     }
 
     private int setLevel(CommandSourceStack source, UUID id, int level, String name)

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 export const PLAYER_ROLE = '1489635528491012137';
 export const FORUM_ID = '1506696867143221348';
@@ -23,6 +23,14 @@ export function uuid(value) {
   }
   const raw = value.replaceAll('-', '').toLowerCase();
   return [raw.slice(0, 8), raw.slice(8, 12), raw.slice(12, 16), raw.slice(16, 20), raw.slice(20)].join('-');
+}
+
+export function offlinePlayerUuid(name) {
+  // Match Java UUID.nameUUIDFromBytes for Minecraft's case-sensitive OfflinePlayer name.
+  const bytes = createHash('md5').update(`OfflinePlayer:${playerName(name)}`, 'utf8').digest();
+  bytes[6] = (bytes[6] & 0x0f) | 0x30;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  return uuid(bytes.toString('hex'));
 }
 
 export function password() {

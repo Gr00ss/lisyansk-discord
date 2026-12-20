@@ -6,7 +6,6 @@ services:
     env_file: .env
     volumes:
       - bot-data:/data
-      - ${MIGRATION_HOST_DIR:?Set MIGRATION_HOST_DIR}:/migration:ro
       - ${MAIN_HOST_DIR:?Set MAIN_HOST_DIR}:/minecraft/main:ro
       - ${TEST_HOST_DIR:?Set TEST_HOST_DIR}:/minecraft/test:ro
     read_only: true

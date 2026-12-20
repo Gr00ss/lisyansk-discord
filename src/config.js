@@ -40,7 +40,6 @@ export function config(env = process.env) {
     token: required('DISCORD_TOKEN'),
     guildId,
     database: env.BOT_DB_PATH || 'data/bot.sqlite',
-    migration: required('MIGRATION_FILE'),
     main: minecraft('MAIN'),
     test: minecraft('TEST'),
     auth: {

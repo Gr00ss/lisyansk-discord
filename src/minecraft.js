@@ -2,7 +2,6 @@ import { Rcon } from 'rcon-client';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { playerName, uuid } from './identity.js';
-import { readJson } from './migration.js';
 
 export class Minecraft {
   constructor({ label, path, host, port, password, operatorSync }) {
@@ -68,7 +67,7 @@ export class Minecraft {
   async profiles(file) {
     let rows;
     try {
-      rows = await readJson(join(this.path, file));
+      rows = JSON.parse((await readFile(join(this.path, file), 'utf8')).replace(/^\uFEFF/, ''));
     } catch {
       throw new Error(`${this.label}: файл ${file} недоступен.`);
     }
@@ -100,12 +99,25 @@ export class Minecraft {
     if (wanted) {
       if (entry) return;
       await auth.verify(link.name, link.player_uuid);
-      await this.command('whitelist add', link.name);
     } else {
       if ((await this.profiles('ops.json')).some(row => row.uuid === link.player_uuid)) {
         throw new Error(`${this.label}: снимите OP с отзываемого профиля.`);
       }
       if (!entry) return;
+    }
+    if ((await this.send('lisyanskwhitelist ping')).trim() === 'LISYANSK_WHITELIST 1') {
+      const id = uuid(link.player_uuid);
+      const name = playerName(wanted ? link.name : entry.name);
+      const response = await this.send(`lisyanskwhitelist ${id} ${wanted} ${name}`);
+      if (response.trim() !== `LISYANSK_WHITELIST ${id} ${wanted}` ||
+          (await this.whitelist()).some(row => row.uuid === id) !== wanted) {
+        throw new Error(`${this.label}: изменение whitelist по UUID не подтверждено.`);
+      }
+      return;
+    }
+    if (wanted) {
+      await this.command('whitelist add', link.name);
+    } else {
       const matches = before.filter(row =>
         row.name?.toLowerCase() === entry.name?.toLowerCase());
       if (matches.length !== 1) throw new Error(`${this.label}: неоднозначное имя в whitelist.`);
