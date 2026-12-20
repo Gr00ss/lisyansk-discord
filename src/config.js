@@ -39,7 +39,6 @@ export function config(env = process.env) {
   return {
     token: required('DISCORD_TOKEN'),
     guildId,
-    staffLogWebhook: env.STAFF_LOG_WEBHOOK || null,
     database: env.BOT_DB_PATH || 'data/bot.sqlite',
     migration: required('MIGRATION_FILE'),
     main: minecraft('MAIN'),

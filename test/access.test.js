@@ -75,6 +75,43 @@ test('ordinary approval needs only a Discord member and a nickname to preserve a
   assert.equal(f.store.link(f.target.id).rp_name, null);
 });
 
+test('main approval creates a normal Minecrauth account for a staff member and syncs both servers', async () => {
+  const f = fixture();
+  f.roles.set(STAFF_ROLES[0], true);
+  assert.equal(await f.auth.user('account'), null);
+  let credentialsSent = false;
+  f.access.discord.sendCredentials = async () => { credentialsSent = true; };
+
+  await f.approve();
+  await f.access.sync(f.target.id, f.target);
+  assert.equal((await f.auth.user('account')).is_admin, false);
+  assert.equal(f.store.link(f.target.id).synced, 1);
+  assert.deepEqual([...f.mainEntries], [old]);
+  assert.deepEqual([...f.testEntries], [old]);
+  assert.equal(f.roles.has(PLAYER_ROLE), true);
+  assert.equal(credentialsSent, true);
+
+  f.roles.delete(STAFF_ROLES[0]);
+  await f.access.sync(f.target.id, f.target, { removeTestAccess: true });
+  assert.deepEqual([...f.mainEntries], [old]);
+  assert.equal(f.testEntries.size, 0);
+});
+
+test('an offline test server does not block credentials for main approval of a staff member', async () => {
+  const f = fixture();
+  f.roles.set(STAFF_ROLES[1], true);
+  const offline = new Error('test unavailable');
+  f.access.test.change = async () => { throw offline; };
+  let credentialsSent = false;
+  f.access.discord.sendCredentials = async () => { credentialsSent = true; };
+
+  await f.approve();
+  await assert.rejects(f.access.sync(f.target.id, f.target), /test unavailable/);
+  assert.equal(f.store.link(f.target.id).synced, 1);
+  assert.deepEqual([...f.mainEntries], [old]);
+  assert.equal(credentialsSent, true);
+});
+
 test('an existing Minecrauth profile requires explicit account confirmation', async () => {
   const f = fixture();
   const account = await f.auth.getOrCreateUser();

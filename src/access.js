@@ -11,8 +11,8 @@ export class Access {
   async approve({ member, actor, threadId, name, selectedUuid, accountId, scope }) {
     const id = member.id;
     if (this.store.ban(id)) throw new InputError('У участника действует бан проекта.');
-    if ((scope === 'staff') !== isStaff(member)) {
-      throw new InputError('Для администратора используйте /link-staff. Обычный игрок проходит через /approve.');
+    if (scope === 'staff' && !isStaff(member)) {
+      throw new InputError('Для участника без роли администрации используйте /approve.');
     }
     if (accountId && !/^[a-zA-Z0-9_-]{1,80}$/.test(accountId)) throw new InputError('Некорректный ID аккаунта Minecrauth.');
     playerName(name);
@@ -274,7 +274,7 @@ export class Access {
     return results.find(result => result.status === 'rejected')?.reason;
   }
 
-  async sync(id, member) {
+  async sync(id, member, { removeTestAccess = false } = {}) {
     let link = this.store.link(id);
     let ban = this.store.ban(id);
     const staff = isStaff(member);
@@ -315,7 +315,7 @@ export class Access {
     }
     if (!link || ban) return;
     if (link.state === 'provisioning') {
-      if (!member || (link.scope === 'staff') !== staff) return;
+      if (!member || (link.scope === 'staff' && !staff)) return;
       link = await this.provision(link);
     }
     const level = operatorLevel(member);
@@ -350,29 +350,43 @@ export class Access {
       }
     }
     if (level > 0) operatorError = await this.syncOperators(link, profileReady ? level : 0);
-    let allowed = Boolean(staff && this.test && profileReady);
-    if (!staff && link.scope === 'main' && this.main) {
+    let allowed = Boolean(link.scope === 'staff' && staff && this.test && profileReady);
+    const errors = [];
+    if (link.scope === 'main' && this.main) {
       allowed = Boolean(member && link.state === 'active' && profileReady);
-      if (!allowed) this.store.run('UPDATE links SET synced = 0, role_granted = 0 WHERE discord_id = ?', id);
-      if (!allowed) {
-        const results = await Promise.allSettled([
-          this.main.change(link, false, this.auth),
-          this.discord.playerRole(member, false),
-        ]);
-        const failure = results.find(result => result.status === 'rejected');
-        if (failure) throw failure.reason;
-      } else {
-        await this.main.change(link, true, this.auth);
-        await this.discord.playerRole(member, true);
+      try {
+        if (allowed) {
+          await this.main.change(link, true, this.auth);
+          await this.discord.playerRole(member, true);
+        } else {
+          this.store.run('UPDATE links SET synced = 0, role_granted = 0 WHERE discord_id = ?', id);
+          const results = await Promise.allSettled([
+            this.main.change(link, false, this.auth),
+            this.discord.playerRole(member, false),
+          ]);
+          const failure = results.find(result => result.status === 'rejected');
+          if (failure) throw failure.reason;
+        }
+        this.store.run('UPDATE links SET role_granted = ? WHERE discord_id = ?', Number(allowed), id);
+      } catch (error) {
+        allowed = false;
+        errors.push(error);
       }
-      this.store.run('UPDATE links SET role_granted = ? WHERE discord_id = ?', Number(allowed), id);
     }
-    if (this.test && (staff || link.scope === 'staff')) {
-      await this.test.change(link, staff && profileReady, this.auth);
+    if (this.test && (staff || link.scope === 'staff' || removeTestAccess)) {
+      try {
+        await this.test.change(link, staff && profileReady, this.auth);
+      } catch (error) {
+        if (link.scope === 'staff') allowed = false;
+        errors.push(error);
+      }
     }
-    if (operatorError) throw operatorError;
+    if (operatorError) errors.push(operatorError);
     if (wantsProfile && !profileReady) throw new Error('Подтверждённый игровой профиль Minecrauth недоступен.');
-    if (!allowed) return;
+    if (!allowed) {
+      if (errors.length) throw errors[0];
+      return;
+    }
     if (!link.synced) {
       this.store.transaction(() => {
         this.store.run('UPDATE links SET synced = 1, approval_notice_pending = ? WHERE discord_id = ?',
@@ -395,5 +409,6 @@ export class Access {
     }
     const failure = (await Promise.allSettled(notifications)).find(result => result.status === 'rejected');
     if (failure) throw failure.reason;
+    if (errors.length) throw errors[0];
   }
 }

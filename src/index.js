@@ -4,12 +4,12 @@ import { dirname, join } from 'node:path';
 import {
   ActionRowBuilder, ApplicationIntegrationType, ButtonBuilder, ButtonStyle, Client, escapeMarkdown, Events,
   GatewayIntentBits, InteractionContextType, MessageFlags, ModalBuilder, SlashCommandBuilder,
-  TextInputBuilder, TextInputStyle, WebhookClient,
+  TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { Access, ApprovalDetailsRequired } from './access.js';
 import { approvalThread } from './applications.js';
 import { config } from './config.js';
-import { FORUM_ID, InputError, PLAYER_ROLE, RELEASE_URL, STAFF_ROLES, isStaff, playerName, uuid } from './identity.js';
+import { FORUM_ID, InputError, PLAYER_ROLE, RELEASE_URL, STAFF_LOG_CHANNEL_ID, STAFF_ROLES, isStaff, playerName, uuid } from './identity.js';
 import { readJson } from './migration.js';
 import { Minecrauth } from './minecrauth.js';
 import { Minecraft } from './minecraft.js';
@@ -26,11 +26,28 @@ const store = new Store(settings.database);
 const auth = new Minecrauth(settings.auth);
 const main = settings.main && new Minecraft(settings.main);
 const test = settings.test && new Minecraft(settings.test);
-const webhook = settings.staffLogWebhook && new WebhookClient({ url: settings.staffLogWebhook });
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] });
 const noMentions = { parse: [] };
 const reported = new Map();
 const healthFile = join(tmpdir(), 'lisyansk-bot-ready');
+const auditTitles = {
+  approve_requested: 'Анкета одобрена',
+  staff_link_requested: 'Запрошена привязка администратора',
+  profile_verified: 'Игровой профиль подтверждён',
+  access_synced: 'Игровой доступ выдан',
+  credentials_dm: 'Данные для входа отправлены в ЛС',
+  credentials_dm_closed: 'ЛС закрыты',
+  credentials_renewed: 'Обновлена ссылка для установки пароля',
+  deleted_account_recovery: 'Восстановление удалённого аккаунта',
+  operator_synced: 'Изменены права оператора',
+  suspend: 'Временный отзыв доступа',
+  revoke: 'Доступ отозван',
+  restore: 'Доступ восстановлен',
+  ban: 'Бан проекта',
+  unban: 'Бан снят',
+  profile_purged: 'Заблокированный аккаунт удалён',
+  sync_error: 'Ошибка синхронизации',
+};
 let guild;
 let queue = Promise.resolve();
 
@@ -136,9 +153,9 @@ const discord = {
 const access = new Access({ store, auth, main, test, migration, discord });
 const minecraft = [main, test].filter(Boolean);
 
-async function sync(id, target) {
+async function sync(id, target, options) {
   try {
-    await access.sync(id, target);
+    await access.sync(id, target, options);
     reported.delete(id);
     return true;
   } catch (error) {
@@ -182,15 +199,35 @@ async function reconcile() {
       report('test', error);
     }
   }
-  if (webhook) {
-    for (const item of store.all('SELECT * FROM audit WHERE delivered = 0 ORDER BY id LIMIT 25')) {
-      await webhook.send({
-        content: `#${item.id} · ${item.action} · участник ${item.target_id}` +
-          (item.actor_id ? ` · модератор ${item.actor_id}` : '') + (item.reason ? `\n${item.reason}` : ''),
-        allowedMentions: noMentions,
-      });
-      store.run('UPDATE audit SET delivered = 1 WHERE id = ?', item.id);
-    }
+}
+
+async function deliverAudit() {
+  const items = store.all(`SELECT audit.*, links.name FROM audit
+    LEFT JOIN links ON links.discord_id = audit.target_id
+    WHERE audit.delivered = 0 ORDER BY audit.id LIMIT 25`);
+  if (!items.length) return;
+  const channel = await guild.channels.fetch(STAFF_LOG_CHANNEL_ID);
+  if (!channel?.isSendable()) throw new Error('Канал журнала недоступен для отправки сообщений.');
+
+  for (const item of items) {
+    const target = /^\d{17,20}$/.test(item.target_id) ? `<@${item.target_id}>` : escapeMarkdown(item.target_id);
+    const description = [`**Кого или чего касается:** ${target}`];
+    if (item.name) description.push(`**Ник Minecraft:** \`${item.name}\``);
+    if (item.actor_id) description.push(`**Модератор:** <@${item.actor_id}>`);
+    if (item.reason) description.push(`**Подробности:** ${escapeMarkdown(item.reason.slice(0, 500))}`);
+    await channel.send({
+      embeds: [{
+        title: auditTitles[item.action] ?? 'Действие бота',
+        description: description.join('\n'),
+        color: item.action === 'sync_error' ? 0xc74646 : 0x419273,
+        timestamp: new Date(item.time_ms).toISOString(),
+        footer: { text: `Запись #${item.id}` },
+      }],
+      allowedMentions: noMentions,
+      nonce: `audit-${item.id}`,
+      enforceNonce: true,
+    });
+    store.run('UPDATE audit SET delivered = 1 WHERE id = ?', item.id);
   }
 }
 
@@ -279,6 +316,7 @@ async function handle(interaction) {
       const message = await credentials(link, true);
       if (!message) throw new InputError('Вы уже задали пароль. Используйте его для входа в лаунчер.');
       await interaction.editReply(message);
+      store.audit('credentials_renewed', null, link.discord_id);
       return;
     }
     if (!isStaff(actor)) throw new InputError('Команда доступна администрации проекта.');
@@ -368,7 +406,8 @@ for (const event of [Events.GuildMemberAdd, Events.GuildMemberUpdate, Events.Gui
       previous.roles.cache.has(role) === current.roles.cache.has(role))) return;
     serialized(async () => {
       if (store.link(current.id) || store.ban(current.id)) {
-        await sync(current.id, event === Events.GuildMemberRemove ? null : await member(current.id));
+        const target = event === Events.GuildMemberRemove ? null : await member(current.id);
+        await sync(current.id, target, { removeTestAccess: isStaff(previous) && !isStaff(target) });
       }
     }).catch(error => report(current.id, error));
   });
@@ -400,6 +439,20 @@ client.once(Events.ClientReady, async () => {
       }
     };
     void tick();
+    let lastAuditError;
+    const auditTick = async () => {
+      try {
+        await deliverAudit();
+        lastAuditError = undefined;
+      } catch (error) {
+        const reason = safeError(error);
+        if (reason !== lastAuditError) console.error(`Журнал Discord: ${reason}`);
+        lastAuditError = reason;
+      } finally {
+        setTimeout(() => { void auditTick(); }, 10_000).unref();
+      }
+    };
+    void auditTick();
   } catch (error) {
     console.error(safeError(error));
     client.destroy();

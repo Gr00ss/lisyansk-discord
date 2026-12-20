@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 export const PLAYER_ROLE = '1489635528491012137';
 export const FORUM_ID = '1506696867143221348';
+export const STAFF_LOG_CHANNEL_ID = '1584183107119095960';
 export const STAFF_ROLES = ['1485028598388621332', '1543292254180085841'];
 export const RELEASE_URL = 'https://github.com/Gr00ss/lisyansk-launcher/releases/latest';
 export const DAY = 86_400_000;
