@@ -22,21 +22,10 @@ export class Access {
         if (existing.read_only_account) {
           throw new InputError('Этот аккаунт Minecrauth привязан только для доступа к тестовому серверу.');
         }
-        if (existing.name.toLowerCase() !== name.toLowerCase() ||
-            (selectedUuid && uuid(selectedUuid) !== existing.player_uuid) ||
-            (accountId && accountId !== existing.account_id)) {
-          throw new InputError('Укажите подтверждённый игровой профиль этого участника.');
+        if (this.store.get('SELECT 1 FROM links WHERE thread_id = ? AND discord_id <> ?', threadId, id)) {
+          throw new InputError('Публикация уже привязана к другому участнику.');
         }
-        const account = await this.auth.user(existing.account_id);
-        if (!await this.restoreMissingProfile(existing, account, actor)) {
-          await this.auth.verify(existing.name, existing.player_uuid);
-        }
-        this.store.transaction(() => {
-          this.store.run("UPDATE links SET scope = 'main', thread_id = ?, synced = 0 WHERE discord_id = ?",
-            threadId, id);
-          this.store.audit('approve_requested', actor, id);
-        });
-        return;
+        return this.resumeApproval(existing, { name, selectedUuid, accountId, actor, scope, threadId });
       }
       if (existing.scope === scope && existing.thread_id === threadId &&
           ['active', 'provisioning'].includes(existing.state)) {
@@ -94,20 +83,34 @@ export class Access {
     });
   }
 
-  async resumeApproval(link, { name, selectedUuid, accountId, actor }) {
+  async resumeApproval(link, { name, selectedUuid, accountId, actor, scope = link.scope, threadId = link.thread_id }) {
     if (link.name.toLowerCase() !== name.toLowerCase() ||
         (selectedUuid && uuid(selectedUuid) !== link.player_uuid)) {
       throw new InputError('У заявки уже закреплены ник и UUID. Используйте данные исходного игрового профиля.');
     }
 
     const account = link.account_id && !link.read_only_account ? await this.auth.user(link.account_id) : undefined;
-    const accountMissing = account === null;
+    const accountMissing = !link.read_only_account && (account === null || (!link.account_id && link.state === 'active'));
+    const promoting = scope !== link.scope;
     if (link.state === 'active' && !accountMissing) {
       if (accountId && accountId !== link.account_id) {
         throw new InputError('К заявке уже привязан другой аккаунт Minecrauth.');
       }
-      if (await this.restoreMissingProfile(link, account, actor)) return;
-      throw new InputError('У участника уже есть действующая привязка.');
+      const restored = await this.restoreMissingProfile(link, account, actor);
+      if (!promoting) {
+        if (restored) return;
+        throw new InputError('У участника уже есть действующая привязка.');
+      }
+      if (account.blocked || account.is_admin) {
+        throw new InputError('Для одобрения нужен действующий аккаунт Minecrauth без прав администратора.');
+      }
+      if (!restored) await this.auth.verify(link.name, link.player_uuid);
+      this.store.transaction(() => {
+        this.store.run('UPDATE links SET scope = ?, thread_id = ?, synced = 0 WHERE discord_id = ?',
+          scope, threadId, link.discord_id);
+        this.store.audit('approve_requested', actor, link.discord_id);
+      });
+      return;
     }
     if (link.account_id && !accountMissing) {
       if (accountId && accountId !== link.account_id) {
@@ -117,7 +120,7 @@ export class Access {
     }
 
     const adoption = accountId
-      ? await this.checkAdoption(accountId, link.name, link.player_uuid, link.scope) : null;
+      ? await this.checkAdoption(accountId, link.name, link.player_uuid, scope) : null;
     if (!adoption && await this.auth.lookup(link.name)) {
       throw new ApprovalDetailsRequired('Ник уже существует в Minecrauth. Подтвердите владельца и укажите ID его аккаунта.');
     }
@@ -125,9 +128,10 @@ export class Access {
 
     this.store.transaction(() => {
       this.store.run(`UPDATE links SET account_id = ?, provision_password = ?, setup_account_updated_at = ?, read_only_account = ?,
-        state = 'provisioning', role_granted = 0, synced = 0, dm_pending = 0 WHERE discord_id = ?`,
+        scope = ?, thread_id = ?, state = 'provisioning', role_granted = 0, synced = 0, dm_pending = 0 WHERE discord_id = ?`,
         adoption?.account.id ?? null, adoption ? null : password(), adoption ? '' : null,
-        Number(Boolean(adoption?.account.is_admin)), link.discord_id);
+        Number(Boolean(adoption?.account.is_admin)), scope, threadId, link.discord_id);
+      if (promoting) this.store.audit('approve_requested', actor, link.discord_id);
       if (accountMissing) this.store.audit('deleted_account_recovery', actor, link.discord_id);
     });
   }

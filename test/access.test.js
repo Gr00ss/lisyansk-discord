@@ -194,6 +194,38 @@ test('approval recreates a deleted Minecrauth account without changing the saved
   assert.equal(f.store.get("SELECT count(*) AS total FROM audit WHERE action = 'deleted_account_recovery'").total, 1);
 });
 
+for (const missingAccountId of [false, true]) {
+  test(`main approval recreates the missing account of a staff link ${missingAccountId ? 'without' : 'with'} its old account ID`, async () => {
+    const f = fixture();
+    f.roles.set(STAFF_ROLES[0], true);
+    const account = await f.auth.getOrCreateUser();
+    account.id = 'deleted-account';
+    await f.approve({ scope: 'staff', threadId: null });
+    await f.access.sync(f.target.id, f.target);
+    await f.auth.deleteUser();
+    if (missingAccountId) f.store.run('UPDATE links SET account_id = NULL WHERE discord_id = ?', f.target.id);
+
+    await f.approve();
+    const pending = f.store.link(f.target.id);
+    assert.equal(pending.scope, 'main');
+    assert.equal(pending.thread_id, 'thread');
+    assert.equal(pending.state, 'provisioning');
+    assert.equal(pending.player_uuid, old);
+    let credentialsSent = false;
+    f.access.discord.sendCredentials = async () => { credentialsSent = true; };
+    await f.access.sync(f.target.id, f.target);
+
+    const repaired = f.store.link(f.target.id);
+    assert.equal(repaired.account_id, 'account');
+    assert.equal(repaired.player_uuid, old);
+    assert.equal(repaired.synced, 1);
+    assert.equal((await f.auth.user('account')).is_admin, false);
+    assert.equal(credentialsSent, true);
+    assert.deepEqual([...f.mainEntries], [old]);
+    assert.deepEqual([...f.testEntries], [old]);
+  });
+}
+
 for (const scope of ['main', 'staff']) {
   test(`approval restores a missing player profile from a ${scope} link in the same account`, async () => {
     const f = fixture();
