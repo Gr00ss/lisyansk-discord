@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, Client, Events, GatewayIntentBits, MessageFlags, ModalBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, Client, escapeMarkdown, Events, GatewayIntentBits, MessageFlags, ModalBuilder,
   SlashCommandBuilder, TextInputBuilder, TextInputStyle, WebhookClient,
 } from 'discord.js';
 import { Access, ApprovalDetailsRequired } from './access.js';
@@ -64,12 +64,13 @@ async function member(id) {
 
 async function credentials(link) {
   const claim = await auth.claim(link.account_id);
+  const login = escapeMarkdown(claim.email.replace(/@lisyansk\.xyz$/i, ''));
   const gamePasswordNote = claim.hasGamePassword
     ? '\nВ Minecrauth уже установлен отдельный игровой пароль. В настройках аккаунта задайте новый игровой пароль для лаунчера.'
     : '';
   const expiry = claim.expiresAt ? ` (действует до <t:${claim.expiresAt}:f>)` : '';
   return {
-    content: `Ник Minecraft: **${link.name}**\nЛогин Minecrauth: \`${claim.email}\`\n` +
+    content: `Ник Minecraft: **${link.name}**\nВаш логин для авторизации в Minecrauth: **${login}**\n` +
       `Настройте пароль по одноразовой ссылке${expiry}: <${claim.url}>${gamePasswordNote}\n` +
       'Если ссылка просрочилась, зайдите в свою анкету и напишите `/credentials`.\n' +
       `Скачать лаунчер: <${RELEASE_URL}>`,

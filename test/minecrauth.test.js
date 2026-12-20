@@ -4,7 +4,7 @@ import { config } from '../src/config.js';
 import { Minecrauth } from '../src/minecrauth.js';
 
 const domain = 'lisyansk.xyz';
-const email = `first_player@${domain}`;
+const email = `First_Player@${domain}`;
 const oldEmail = 'discord-123456789012345678@lisyansk.invalid';
 const discordId = '123456789012345678';
 const secret = 'provisioning-password';
@@ -55,7 +55,7 @@ test('continues a legacy unfinished creation without recreating the Minecrauth a
 
 test('requires ownership of a preexisting login and never renames an already linked account', async () => {
   const auth = provider();
-  auth.users = async () => [{ id: 'occupied', email }];
+  auth.users = async () => [{ id: 'occupied', email: email.toLowerCase() }];
   auth.request = async (method, path) => {
     assert.deepEqual([method, path], ['GET', '/api/me']);
     return { id: 'different' };

@@ -41,9 +41,9 @@ export class Minecrauth {
   async getOrCreateUser(discordId, name, knownId, secret) {
     if (knownId) return this.user(knownId);
     if (!secret) throw new Error('Пароль создаваемого аккаунта Minecrauth недоступен.');
-    const email = `${playerName(name).toLowerCase()}@${this.loginDomain}`;
+    const email = `${playerName(name)}@${this.loginDomain}`;
     const users = await this.users();
-    const existing = users.find(user => user.email.toLowerCase() === email) ??
+    const existing = users.find(user => user.email.toLowerCase() === email.toLowerCase()) ??
       users.find(user => user.email.toLowerCase().startsWith(`discord-${discordId}@`));
     if (!existing) {
       return this.request('POST', this.adminPrefix + '/users', { email, password: secret, isAdmin: false });
@@ -55,7 +55,7 @@ export class Minecrauth {
     if (own.id !== existing.id || own.is_admin || own.blocked) {
       throw new Error('Владелец временной учётной записи Minecrauth не подтверждён.');
     }
-    if (existing.email.toLowerCase() === email) return existing;
+    if (existing.email === email) return existing;
     return this.request('PUT', this.apiPrefix + '/me/email', { email }, { authorization });
   }
 
