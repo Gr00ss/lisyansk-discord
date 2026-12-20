@@ -32,7 +32,9 @@ export function config(env = process.env) {
   };
   const guildId = required('DISCORD_GUILD_ID');
   if (!/^\d{17,20}$/.test(guildId)) throw new Error('Некорректный DISCORD_GUILD_ID.');
-  const loginDomain = required('MINECRAUTH_LOGIN_DOMAIN').toLowerCase();
+  const configuredLoginDomain = env.MINECRAUTH_LOGIN_DOMAIN?.trim().toLowerCase();
+  const loginDomain = !configuredLoginDomain || configuredLoginDomain === 'lisyansk.invalid'
+    ? 'lisyansk.xyz' : configuredLoginDomain;
   if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(loginDomain)) throw new Error('Некорректный домен игровых логинов.');
   return {
     token: required('DISCORD_TOKEN'),

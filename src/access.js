@@ -127,7 +127,7 @@ export class Access {
     if (providerProfile && uuid(providerProfile.id) !== link.player_uuid) {
       throw new InputError('Существующий игровой профиль Minecrauth использует другой UUID.');
     }
-    const account = await this.auth.getOrCreateUser(link.discord_id, link.account_id, link.provision_password);
+    const account = await this.auth.getOrCreateUser(link.discord_id, link.name, link.account_id, link.provision_password);
     if (!account || account.blocked || (account.is_admin && !link.read_only_account)) {
       throw new InputError('Для привязки нужен действующий игровой аккаунт Minecrauth без прав администратора.');
     }

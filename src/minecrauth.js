@@ -1,4 +1,4 @@
-import { uuid } from './identity.js';
+import { playerName, uuid } from './identity.js';
 
 export class Minecrauth {
   constructor({ baseUrl, adminPrefix, apiPrefix, yggdrasilPrefix, adminEmail, adminPassword, loginDomain, publicUrl }) {
@@ -35,17 +35,25 @@ export class Minecrauth {
   user(id) { return this.request('GET', this.userPath(id), undefined, { missing: true }); }
   players(id) { return this.request('GET', this.userPath(id, '/players')); }
 
-  async getOrCreateUser(discordId, knownId, secret) {
+  async getOrCreateUser(discordId, name, knownId, secret) {
     if (knownId) return this.user(knownId);
-    const email = `discord-${discordId}@${this.loginDomain}`;
-    const existing = (await this.users()).find(user => user.email.toLowerCase() === email);
-    if (existing) {
-      const authorization = 'Basic ' + Buffer.from(`${email}:${secret}`).toString('base64');
-      const own = await this.request('GET', this.apiPrefix + '/me', undefined, { authorization });
-      if (own.id !== existing.id) throw new Error('Владелец временной учётной записи Minecrauth не подтверждён.');
-      return existing;
+    if (!secret) throw new Error('Пароль создаваемого аккаунта Minecrauth недоступен.');
+    const email = `${playerName(name).toLowerCase()}@${this.loginDomain}`;
+    const users = await this.users();
+    const existing = users.find(user => user.email.toLowerCase() === email) ??
+      users.find(user => user.email.toLowerCase().startsWith(`discord-${discordId}@`));
+    if (!existing) {
+      return this.request('POST', this.adminPrefix + '/users', { email, password: secret, isAdmin: false });
     }
-    return this.request('POST', this.adminPrefix + '/users', { email, password: secret, isAdmin: false });
+
+    // Retry an interrupted creation only after authenticating with its saved password.
+    const authorization = 'Basic ' + Buffer.from(`${existing.email}:${secret}`).toString('base64');
+    const own = await this.request('GET', this.apiPrefix + '/me', undefined, { authorization });
+    if (own.id !== existing.id || own.is_admin || own.blocked) {
+      throw new Error('Владелец временной учётной записи Minecrauth не подтверждён.');
+    }
+    if (existing.email.toLowerCase() === email) return existing;
+    return this.request('PUT', this.apiPrefix + '/me/email', { email }, { authorization });
   }
 
   addPlayer(id, name, profileId) {
