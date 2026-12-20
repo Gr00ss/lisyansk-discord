@@ -13,7 +13,7 @@ import { FORUM_ID, InputError, PLAYER_ROLE, RELEASE_URL, STAFF_LOG_CHANNEL_ID, S
 import { readJson } from './migration.js';
 import { Minecrauth } from './minecrauth.js';
 import { Minecraft } from './minecraft.js';
-import { Store } from './store.js';
+import { DISCORD_AUDIT_TITLES, Store } from './store.js';
 
 const settings = config();
 const { profiles: migration } = await readJson(settings.migration);
@@ -30,27 +30,6 @@ const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBit
 const noMentions = { parse: [] };
 const reported = new Map();
 const healthFile = join(tmpdir(), 'lisyansk-bot-ready');
-const auditTitles = {
-  bot_started: 'Бот запущен',
-  approve_requested: 'Анкета одобрена',
-  staff_link_requested: 'Запрошена привязка администратора',
-  profile_verified: 'Игровой профиль подтверждён',
-  access_synced: 'Игровой доступ выдан',
-  credentials_dm: 'Данные для входа отправлены в ЛС',
-  credentials_dm_closed: 'ЛС закрыты',
-  credentials_renewed: 'Обновлена ссылка для установки пароля',
-  password_reset_requested: 'Запрошено восстановление пароля',
-  deleted_account_recovery: 'Восстановление удалённого аккаунта',
-  missing_profile_restored: 'Игровой профиль восстановлен с прежним UUID',
-  operator_synced: 'Изменены права оператора',
-  suspend: 'Временный отзыв доступа',
-  revoke: 'Доступ отозван',
-  restore: 'Доступ восстановлен',
-  ban: 'Бан проекта',
-  unban: 'Бан снят',
-  profile_purged: 'Заблокированный аккаунт удалён',
-  sync_error: 'Ошибка синхронизации',
-};
 let guild;
 let queue = Promise.resolve();
 
@@ -205,9 +184,7 @@ async function reconcile() {
 }
 
 async function deliverAudit() {
-  const items = store.all(`SELECT audit.*, links.name FROM audit
-    LEFT JOIN links ON links.discord_id = audit.target_id
-    WHERE audit.delivered = 0 ORDER BY audit.id LIMIT 25`);
+  const items = store.pendingDiscordAudit();
   if (!items.length) return;
   let channel;
   try {
@@ -218,15 +195,14 @@ async function deliverAudit() {
   if (!channel?.isSendable()) throw new Error('Канал журнала недоступен для отправки сообщений.');
 
   for (const item of items) {
-    const target = /^\d{17,20}$/.test(item.target_id) ? `<@${item.target_id}>` : escapeMarkdown(item.target_id);
-    const description = [`**${auditTitles[item.action] ?? 'Действие бота'}** · <t:${Math.floor(item.time_ms / 1000)}:f> · #${item.id}`,
-      `**${target.startsWith('<@') ? 'Участник' : 'Компонент'}:** ${target}`];
-    if (item.name) description.push(`**Ник Minecraft:** \`${item.name}\``);
-    if (item.actor_id) description.push(`**Модератор:** <@${item.actor_id}>`);
-    if (item.reason) description.push(`**Подробности:** ${escapeMarkdown(item.reason.slice(0, 500))}`);
+    const summary = [`**${DISCORD_AUDIT_TITLES[item.action]}**`, `<@${item.target_id}>`];
+    if (item.name) summary.push(`\`${item.name}\``);
+    if (item.actor_id) summary.push(`модератор <@${item.actor_id}>`);
+    summary.push(`<t:${Math.floor(item.time_ms / 1000)}:f>`, `#${item.id}`);
+    const details = item.reason ? `\n${escapeMarkdown(item.reason.slice(0, 500))}` : '';
     try {
       await channel.send({
-        content: description.join('\n'),
+        content: summary.join(' · ') + details,
         allowedMentions: noMentions,
         flags: MessageFlags.SuppressEmbeds,
         nonce: `audit-${item.id}`,

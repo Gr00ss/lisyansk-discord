@@ -1,5 +1,16 @@
 import { DatabaseSync } from 'node:sqlite';
 
+export const DISCORD_AUDIT_TITLES = {
+  approve_requested: 'Анкета одобрена',
+  staff_link_requested: 'Запрошена привязка администратора',
+  suspend: 'Временный отзыв доступа',
+  revoke: 'Доступ отозван',
+  restore: 'Доступ восстановлен',
+  ban: 'Бан проекта',
+  unban: 'Бан снят',
+  profile_purged: 'Заблокированный аккаунт удалён',
+};
+
 export class Store {
   constructor(path) {
     this.db = new DatabaseSync(path);
@@ -48,7 +59,8 @@ export class Store {
         actor_id TEXT,
         target_id TEXT NOT NULL,
         reason TEXT,
-        delivered INTEGER NOT NULL DEFAULT 0
+        delivered INTEGER NOT NULL DEFAULT 0,
+        publish_to_discord INTEGER NOT NULL DEFAULT 0
       ) STRICT;
     `);
     const linkColumns = new Set(this.all('PRAGMA table_info(links)').map(column => column.name));
@@ -61,6 +73,11 @@ export class Store {
     if (!linkColumns.has('approval_notice_pending')) {
       this.db.exec('ALTER TABLE links ADD COLUMN approval_notice_pending INTEGER NOT NULL DEFAULT 0');
     }
+    if (!this.all('PRAGMA table_info(audit)').some(column => column.name === 'publish_to_discord')) {
+      // Keep old audit records in SQLite without replaying them into the Discord channel.
+      this.db.exec('ALTER TABLE audit ADD COLUMN publish_to_discord INTEGER NOT NULL DEFAULT 0');
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS audit_pending_discord ON audit (id) WHERE publish_to_discord = 1 AND delivered = 0');
   }
 
   get(sql, ...params) { return this.db.prepare(sql).get(...params); }
@@ -81,8 +98,13 @@ export class Store {
 
   link(id) { return this.get('SELECT * FROM links WHERE discord_id = ?', id); }
   ban(id) { return this.get('SELECT * FROM bans WHERE discord_id = ?', id); }
+  pendingDiscordAudit() {
+    return this.all(`SELECT audit.*, links.name FROM audit
+      LEFT JOIN links ON links.discord_id = audit.target_id
+      WHERE audit.publish_to_discord = 1 AND audit.delivered = 0 ORDER BY audit.id LIMIT 25`);
+  }
   audit(action, actor, target, reason = null) {
-    this.run('INSERT INTO audit (time_ms, action, actor_id, target_id, reason) VALUES (?,?,?,?,?)',
-      Date.now(), action, actor, target, reason);
+    this.run('INSERT INTO audit (time_ms, action, actor_id, target_id, reason, publish_to_discord) VALUES (?,?,?,?,?,?)',
+      Date.now(), action, actor, target, reason, Number(Object.hasOwn(DISCORD_AUDIT_TITLES, action)));
   }
 }
