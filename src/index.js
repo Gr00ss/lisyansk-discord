@@ -67,9 +67,10 @@ async function credentials(link) {
   const gamePasswordNote = claim.hasGamePassword
     ? '\nВ Minecrauth уже установлен отдельный игровой пароль. В настройках аккаунта задайте новый игровой пароль для лаунчера.'
     : '';
+  const expiry = claim.expiresAt ? ` (действует до <t:${claim.expiresAt}:f>)` : '';
   return {
     content: `Ник Minecraft: **${link.name}**\nЛогин Minecrauth: \`${claim.email}\`\n` +
-      `Настройте пароль по одноразовой ссылке (действует до часа): <${claim.url}>${gamePasswordNote}\n` +
+      `Настройте пароль по одноразовой ссылке${expiry}: <${claim.url}>${gamePasswordNote}\n` +
       `Скачать лаунчер: <${RELEASE_URL}>`,
     allowedMentions: noMentions,
     flags: MessageFlags.SuppressEmbeds,

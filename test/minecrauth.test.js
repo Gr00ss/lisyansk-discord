@@ -66,3 +66,17 @@ test('requires ownership of a preexisting login and never renames an already lin
     id: 'linked', email: oldEmail,
   });
 });
+
+test('credentials use the reset-link lifetime returned by Minecrauth', async () => {
+  const auth = provider();
+  auth.publicUrl = 'https://auth.example.invalid';
+  auth.user = async () => ({ id: 'existing', email });
+  auth.request = async () => ({
+    resetUrl: 'https://auth.example.invalid/reset?token=fixture',
+    expiresInSeconds: 86400,
+  });
+  const before = Math.floor(Date.now() / 1000);
+  const { expiresAt } = await auth.claim('existing');
+  const after = Math.floor(Date.now() / 1000);
+  assert.ok(expiresAt >= before + 86400 && expiresAt <= after + 86400);
+});

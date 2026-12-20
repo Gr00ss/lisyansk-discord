@@ -86,11 +86,14 @@ export class Minecrauth {
   async claim(id) {
     const account = await this.user(id);
     if (!account || account.blocked || account.is_admin) throw new Error('Учётные данные Minecrauth недоступны.');
-    const { resetUrl } = await this.request('POST', this.userPath(id, '/reset-token'));
+    const { resetUrl, expiresInSeconds } = await this.request('POST', this.userPath(id, '/reset-token'));
     const url = new URL(resetUrl);
     if (url.origin !== this.publicUrl || !url.searchParams.has('token')) {
       throw new Error('Minecrauth вернул ссылку восстановления с неожиданным адресом.');
     }
-    return { email: account.email, url: url.href, hasGamePassword: account.game_password_set };
+    const expiresAt = Number.isSafeInteger(expiresInSeconds) && expiresInSeconds > 0
+      ? Math.floor(Date.now() / 1000) + expiresInSeconds
+      : null;
+    return { email: account.email, url: url.href, expiresAt, hasGamePassword: account.game_password_set };
   }
 }

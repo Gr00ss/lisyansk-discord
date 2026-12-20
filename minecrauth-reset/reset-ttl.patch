@@ -1,0 +1,13 @@
+diff --git a/internal/httpserver/management.go b/internal/httpserver/management.go
+--- a/internal/httpserver/management.go
++++ b/internal/httpserver/management.go
+@@ -1761 +1761 @@
+-const resetTokenTTL = time.Hour
++const resetTokenTTL = 24 * time.Hour
+diff --git a/internal/httpserver/httpserver_test.go b/internal/httpserver/httpserver_test.go
+--- a/internal/httpserver/httpserver_test.go
++++ b/internal/httpserver/httpserver_test.go
+@@ -1287,0 +1288,3 @@
++	if seconds, ok := resetRes["expiresInSeconds"].(float64); !ok || seconds != 86400 {
++		t.Fatalf("expected admin reset link to expire after 86400 seconds, got %v", resetRes["expiresInSeconds"])
++	}
