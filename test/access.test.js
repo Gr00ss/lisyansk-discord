@@ -96,6 +96,49 @@ test('an arbitrary existing Minecrauth account cannot be adopted or later purged
   assert.ok(await f.auth.user('account'));
 });
 
+test('approval recreates a deleted Minecrauth account without changing the saved UUID', async () => {
+  const f = fixture();
+  const account = await f.auth.getOrCreateUser();
+  account.id = 'deleted-account';
+  await f.approve();
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.store.link(f.target.id).account_id, 'deleted-account');
+
+  await f.auth.deleteUser();
+  await assert.rejects(f.access.sync(f.target.id, f.target), /профиль Minecrauth недоступен/);
+  assert.equal(f.store.link(f.target.id).state, 'active');
+  await assert.rejects(f.approve({ name: 'another' }), /закреплены ник и UUID/);
+  await f.approve();
+  assert.equal(f.store.link(f.target.id).state, 'provisioning');
+  assert.equal(f.store.link(f.target.id).account_id, null);
+  await f.access.sync(f.target.id, f.target);
+
+  const link = f.store.link(f.target.id);
+  assert.equal(link.account_id, 'account');
+  assert.equal(link.player_uuid, old);
+  assert.equal(f.store.get('SELECT player_uuid FROM reservations WHERE discord_id = ?', f.target.id).player_uuid, old);
+  assert.equal(f.roles.has(PLAYER_ROLE), true);
+  assert.deepEqual([...f.mainEntries], [old]);
+  assert.equal(f.store.get("SELECT count(*) AS total FROM audit WHERE action = 'deleted_account_recovery'").total, 1);
+});
+
+test('approval leaves existing links intact if Minecrauth is unavailable or access was revoked', async () => {
+  const f = fixture();
+  await f.approve();
+  await f.access.sync(f.target.id, f.target);
+  await assert.rejects(f.approve(), /действующая привязка/);
+  f.auth.user = async () => { throw new Error('Minecrauth HTTP 503'); };
+  await assert.rejects(f.approve(), /HTTP 503/);
+  assert.equal(f.store.link(f.target.id).account_id, 'account');
+  assert.equal(f.store.link(f.target.id).state, 'active');
+
+  f.access.revoke(f.target.id, 'admin', 1, 'reason');
+  f.auth.user = async () => null;
+  await assert.rejects(f.approve(), /Доступ участника отозван/);
+  assert.equal(f.store.link(f.target.id).state, 'suspended');
+  assert.equal(f.store.link(f.target.id).account_id, 'account');
+});
+
 test('temporary revoke removes main access, then restores it only for a current member', async () => {
   const f = fixture();
   await f.approve();

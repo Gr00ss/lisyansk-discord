@@ -24,7 +24,10 @@ export class Minecrauth {
     }
     if (response.status === 404 && missing) return null;
     if (!response.ok) throw new Error(`Minecrauth: HTTP ${response.status} (${method}).`);
-    return response.status === 204 ? null : response.json();
+    if (response.status === 204 && method !== 'GET') return null;
+    const result = await response.json();
+    if (method === 'GET' && result === null) throw new Error('Minecrauth вернул пустой ответ на запрос данных.');
+    return result;
   }
 
   userPath(id, suffix = '') {

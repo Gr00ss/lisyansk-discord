@@ -35,22 +35,14 @@ export class Access {
         });
         return;
       }
-      if (existing.thread_id === threadId && existing.scope === scope && existing.state === 'provisioning') {
-        if (existing.name.toLowerCase() !== name.toLowerCase() ||
-            (selectedUuid && uuid(selectedUuid) !== existing.player_uuid) ||
-            (accountId && existing.account_id && accountId !== existing.account_id)) {
-          throw new InputError('У заявки уже закреплены данные. Повторите их для продолжения.');
-        }
-        if (accountId && !existing.account_id) {
-          const adoption = await this.checkAdoption(accountId, existing.name, existing.player_uuid, scope);
-          this.store.run(`UPDATE links SET account_id = ?, provision_password = NULL,
-            read_only_account = ? WHERE discord_id = ?`, accountId, Number(adoption.account.is_admin), id);
-        } else if (!existing.account_id && await this.auth.lookup(existing.name)) {
-          throw new ApprovalDetailsRequired('Ник уже существует в Minecrauth. Подтвердите владельца и укажите ID его аккаунта.');
-        }
-        return;
+      if (existing.scope === scope && existing.thread_id === threadId &&
+          ['active', 'provisioning'].includes(existing.state)) {
+        return this.resumeApproval(existing, { name, selectedUuid, accountId, actor });
       }
-      throw new InputError('У участника уже есть привязка. Для возврата отозванного доступа используйте /restore.');
+      if (['revoked', 'suspended'].includes(existing.state)) {
+        throw new InputError('Доступ участника отозван. Для возврата доступа используйте /restore.');
+      }
+      throw new InputError('У участника уже есть привязка. Повторите команду в исходной публикации.');
     }
     if (this.store.get('SELECT 1 FROM links WHERE name = ? OR thread_id = ?', name, threadId)) {
       throw new InputError('Ник или публикация уже привязаны к другому участнику.');
@@ -96,6 +88,40 @@ export class Access {
         id, accountId, accountId ? null : password(), profileId, name, scope, threadId,
         Number(Boolean(staffAdoption?.account.is_admin)));
       this.store.audit(scope === 'main' ? 'approve_requested' : 'staff_link_requested', actor, id);
+    });
+  }
+
+  async resumeApproval(link, { name, selectedUuid, accountId, actor }) {
+    if (link.name.toLowerCase() !== name.toLowerCase() ||
+        (selectedUuid && uuid(selectedUuid) !== link.player_uuid)) {
+      throw new InputError('У заявки уже закреплены ник и UUID. Используйте данные исходного игрового профиля.');
+    }
+
+    const accountMissing = link.account_id && !link.read_only_account &&
+      await this.auth.user(link.account_id) === null;
+    if (link.state === 'active' && !accountMissing) {
+      throw new InputError('У участника уже есть действующая привязка.');
+    }
+    if (link.account_id && !accountMissing) {
+      if (accountId && accountId !== link.account_id) {
+        throw new InputError('К заявке уже привязан другой аккаунт Minecrauth.');
+      }
+      return;
+    }
+
+    const adoption = accountId
+      ? await this.checkAdoption(accountId, link.name, link.player_uuid, link.scope) : null;
+    if (!adoption && await this.auth.lookup(link.name)) {
+      throw new ApprovalDetailsRequired('Ник уже существует в Minecrauth. Подтвердите владельца и укажите ID его аккаунта.');
+    }
+    if (!accountMissing && !adoption) return;
+
+    this.store.transaction(() => {
+      this.store.run(`UPDATE links SET account_id = ?, provision_password = ?, read_only_account = ?,
+        state = 'provisioning', role_granted = 0, synced = 0, dm_pending = 0 WHERE discord_id = ?`,
+        adoption?.account.id ?? null, adoption ? null : password(),
+        Number(Boolean(adoption?.account.is_admin)), link.discord_id);
+      if (accountMissing) this.store.audit('deleted_account_recovery', actor, link.discord_id);
     });
   }
 
