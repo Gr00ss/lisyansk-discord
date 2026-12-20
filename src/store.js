@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 export const DISCORD_AUDIT_TITLES = {
   approve_requested: 'Анкета одобрена',
+  profile_uuid_changed: 'Изменён UUID в Minecrauth',
   staff_link_requested: 'Запрошена привязка администратора',
   suspend: 'Временный отзыв доступа',
   revoke: 'Доступ отозван',
@@ -23,6 +24,7 @@ export class Store {
         provision_password TEXT,
         setup_account_updated_at TEXT,
         player_uuid TEXT NOT NULL UNIQUE,
+        pending_player_uuid TEXT,
         name TEXT NOT NULL COLLATE NOCASE UNIQUE,
         rp_name TEXT,
         scope TEXT NOT NULL CHECK (scope IN ('main','staff')),
@@ -72,6 +74,9 @@ export class Store {
     }
     if (!linkColumns.has('approval_notice_pending')) {
       this.db.exec('ALTER TABLE links ADD COLUMN approval_notice_pending INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!linkColumns.has('pending_player_uuid')) {
+      this.db.exec('ALTER TABLE links ADD COLUMN pending_player_uuid TEXT');
     }
     if (!this.all('PRAGMA table_info(audit)').some(column => column.name === 'publish_to_discord')) {
       // Keep old audit records in SQLite without replaying them into the Discord channel.

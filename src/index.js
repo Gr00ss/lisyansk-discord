@@ -223,6 +223,8 @@ const commands = [
   targetOption(slash('approve', 'Одобрить анкету игрока для основного сервера')).addStringOption(option =>
     option.setName('логин').setDescription('Игровой ник Minecraft на латинице')
       .setMinLength(3).setMaxLength(16).setRequired(true)),
+  targetOption(slash('changeuuid', 'Изменить UUID игрового профиля в Minecrauth')).addStringOption(option =>
+    option.setName('uuid').setDescription('Новый UUID игрового профиля').setMinLength(32).setMaxLength(36).setRequired(true)),
   reasonOption(targetOption(slash('revoke', 'Отозвать доступ к основному серверу')).addIntegerOption(option =>
     option.setName('дни').setDescription('Срок отзыва. Без срока отзыв бессрочный.').setMinValue(1).setMaxValue(3650))),
   targetOption(slash('restore', 'Вернуть отозванный доступ к основному серверу')),
@@ -306,6 +308,17 @@ async function handle(interaction) {
       return;
     }
     if (!isStaff(actor)) throw new InputError('Команда доступна администрации проекта.');
+    if (command === 'changeuuid') {
+      const id = interaction.options.getUser('игрок', true).id;
+      const target = await member(id);
+      if (!target || target.user.bot) throw new InputError('Выберите игрока на Discord-сервере проекта.');
+      const result = await access.changeUuid(id, actor.id, interaction.options.getString('uuid', true));
+      const done = await sync(id, target);
+      const status = result.changed ? 'UUID изменён в Minecrauth' : 'Этот UUID уже установлен в Minecrauth';
+      await interaction.editReply(`${status}: \`${result.uuid}\`. ` +
+        (done ? 'Синхронизация завершена.' : 'Синхронизация будет повторена автоматически.'));
+      return;
+    }
     if (command === 'approve' || interaction.isModalSubmit()) {
       const direct = command === 'approve';
       const [, , modalPlayerId, initiator, encodedName, modalThreadId] = interaction.customId?.split(':') ?? [];

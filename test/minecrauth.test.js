@@ -13,6 +13,16 @@ function provider() {
   return new Minecrauth({ adminPrefix: '/admin', apiPrefix: '/api', loginDomain: domain });
 }
 
+test('UUID update calls the Minecrauth admin API for the linked player record', async () => {
+  const auth = provider();
+  const id = 'f0e0c54a-bfa0-3dcf-a8cd-24385be970f2';
+  auth.request = async (method, path, body) => {
+    assert.deepEqual([method, path, body], ['PUT', '/admin/users/account/players/record/uuid', { uuid: id }]);
+    return { id: 'record', uuid: id };
+  };
+  assert.deepEqual(await auth.setPlayerUuid('account', 'record', id), { id: 'record', uuid: id });
+});
+
 test('the legacy default uses the configured project domain for new game logins', () => {
   const env = {
     DISCORD_GUILD_ID: discordId,

@@ -105,6 +105,59 @@ test('a manually corrected UUID cannot take over a different member’s reserved
   assert.deepEqual([...f.mainEntries], [old]);
 });
 
+test('changing UUID through Discord reserves it until sync and queues one moderator audit entry', async () => {
+  const f = fixture();
+  await f.approve();
+  await f.access.sync(f.target.id, f.target);
+  const players = f.auth.players;
+  f.auth.players = async () => (await players()).map(player => ({ ...player, id: 'profile-record' }));
+  let writes = 0;
+  f.auth.setPlayerUuid = async (accountId, playerId, profileId) => {
+    assert.deepEqual([accountId, playerId, profileId], ['account', 'profile-record', alternate]);
+    writes++;
+    await f.auth.addPlayer(accountId, 'first', profileId);
+    return { id: playerId, uuid: profileId };
+  };
+  f.store.run('INSERT INTO reservations (player_uuid, discord_id) VALUES (?,?)', alternate, 'other');
+  await assert.rejects(f.access.changeUuid(f.target.id, 'moderator', alternate), /UUID уже закреплён/);
+  assert.equal(writes, 0);
+  f.store.run('DELETE FROM reservations WHERE discord_id = ?', 'other');
+
+  assert.deepEqual(await f.access.changeUuid(f.target.id, 'moderator', alternate.replaceAll('-', '')),
+    { uuid: alternate, changed: true });
+  const changeTest = f.access.test.change;
+  f.access.test.change = async () => { throw new Error('test is offline'); };
+  await assert.rejects(f.access.sync(f.target.id, f.target), /test is offline/);
+  const link = f.store.link(f.target.id);
+  assert.equal(link.player_uuid, old);
+  assert.equal(link.pending_player_uuid, alternate);
+  assert.throws(() => f.access.checkUuidOwner('other', alternate), /UUID уже закреплён/);
+  assert.deepEqual(await f.access.changeUuid(f.target.id, 'moderator', alternate), { uuid: alternate, changed: false });
+  assert.equal(writes, 1);
+
+  f.access.test.change = changeTest;
+  await f.access.sync(f.target.id, f.target);
+  assert.equal(f.store.link(f.target.id).player_uuid, alternate);
+  assert.equal(f.store.link(f.target.id).pending_player_uuid, null);
+  assert.deepEqual([...f.mainEntries], [alternate]);
+  const [event, ...duplicates] = f.store.pendingDiscordAudit().filter(item => item.action === 'profile_uuid_changed');
+  assert.equal(duplicates.length, 0);
+  assert.equal(event.actor_id, 'moderator');
+  assert.equal(event.target_id, f.target.id);
+  assert.equal(event.reason, `${old} → ${alternate}`);
+});
+
+test('a UUID rejected by Minecrauth is released and is not published as changed', async () => {
+  const f = fixture();
+  await f.approve();
+  await f.access.sync(f.target.id, f.target);
+  f.auth.players = async () => [{ id: 'profile-record', name: 'first', uuid: old }];
+  f.auth.setPlayerUuid = async () => { throw Object.assign(new Error('conflict'), { status: 409 }); };
+  await assert.rejects(f.access.changeUuid(f.target.id, 'moderator', alternate), /UUID уже занят/);
+  assert.equal(f.store.link(f.target.id).pending_player_uuid, null);
+  assert.equal(f.store.pendingDiscordAudit().some(item => item.action === 'profile_uuid_changed'), false);
+});
+
 test('main approval creates a normal Minecrauth account for a staff member and syncs both servers', async () => {
   const f = fixture();
   f.roles.set(STAFF_ROLES[0], true);

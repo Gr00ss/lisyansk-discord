@@ -23,7 +23,11 @@ export class Minecrauth {
       throw new Error(`Minecrauth: соединение не удалось (${method}).`);
     }
     if (response.status === 404 && missing) return null;
-    if (!response.ok) throw new Error(`Minecrauth: HTTP ${response.status} (${method}).`);
+    if (!response.ok) {
+      const error = new Error(`Minecrauth: HTTP ${response.status} (${method}).`);
+      error.status = response.status;
+      throw error;
+    }
     if (response.status === 204 && method !== 'GET') return null;
     const result = await response.json();
     if (method === 'GET' && result === null) throw new Error('Minecrauth вернул пустой ответ на запрос данных.');
@@ -61,6 +65,10 @@ export class Minecrauth {
 
   addPlayer(id, name, profileId) {
     return this.request('POST', this.userPath(id, '/players'), { name, uuid: profileId });
+  }
+
+  setPlayerUuid(id, playerId, profileId) {
+    return this.request('PUT', this.userPath(id, `/players/${encodeURIComponent(playerId)}/uuid`), { uuid: profileId });
   }
 
   async lookup(name) {

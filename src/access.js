@@ -145,8 +145,53 @@ export class Access {
 
   checkUuidOwner(id, profileId) {
     const owner = this.store.get(`SELECT discord_id FROM reservations WHERE player_uuid = ? AND discord_id <> ?
-      UNION ALL SELECT discord_id FROM links WHERE player_uuid = ? AND discord_id <> ?`, profileId, id, profileId, id);
+      UNION ALL SELECT discord_id FROM links WHERE (player_uuid = ? OR pending_player_uuid = ?) AND discord_id <> ?`,
+      profileId, id, profileId, profileId, id);
     if (owner) throw new InputError('Этот UUID уже закреплён за другим участником.');
+  }
+
+  async changeUuid(id, actor, requestedUuid) {
+    const next = uuid(requestedUuid.trim());
+    const link = this.store.link(id);
+    if (!link?.account_id || link.state !== 'active' || this.store.ban(id) || link.read_only_account) {
+      throw new InputError('Сменить UUID можно только у активного игрового аккаунта без бана.');
+    }
+    const account = await this.auth.user(link.account_id);
+    if (!account || account.id !== link.account_id || account.blocked || account.is_admin) {
+      throw new InputError('Нужен действующий аккаунт Minecrauth без прав администратора.');
+    }
+    const players = await this.auth.players(account.id);
+    if (players.length !== 1 || !players[0].id) {
+      throw new InputError('В привязанном аккаунте Minecrauth должен быть ровно один игровой профиль.');
+    }
+    const player = players[0];
+    const previous = uuid(player.uuid);
+    this.checkUuidOwner(id, next);
+    if (previous === next) return { uuid: next, changed: false };
+    if (previous !== link.player_uuid || (link.pending_player_uuid && link.pending_player_uuid !== next)) {
+      throw new InputError('Предыдущее изменение UUID ещё синхронизируется. Повторите команду после синхронизации.');
+    }
+
+    // Reserve the new UUID before calling Minecrauth. Reconciliation resolves an interrupted request.
+    this.store.run('UPDATE links SET pending_player_uuid = ? WHERE discord_id = ?', next, id);
+    let updated;
+    try {
+      updated = await this.auth.setPlayerUuid(account.id, player.id, next);
+    } catch (error) {
+      if ([400, 404, 409].includes(error.status)) {
+        this.store.run('UPDATE links SET pending_player_uuid = NULL WHERE discord_id = ?', id);
+        if (error.status === 409) throw new InputError('Этот UUID уже занят игровым профилем в Minecrauth.');
+      }
+      throw error;
+    }
+    if (updated?.id !== player.id || uuid(updated.uuid) !== next) {
+      throw new Error('Minecrauth не подтвердил смену UUID игрового профиля.');
+    }
+    this.store.transaction(() => {
+      this.store.run('UPDATE links SET synced = 0 WHERE discord_id = ?', id);
+      this.store.audit('profile_uuid_changed', actor, id, `${previous} → ${next}`);
+    });
+    return { uuid: next, changed: true };
   }
 
   async verifyLinkedProfile(link, players) {
@@ -157,8 +202,8 @@ export class Access {
     const profileId = uuid(profile.uuid);
     await this.auth.verify(name, profileId);
     if (profileId === link.player_uuid) {
-      if (name === link.name) return link;
-      this.store.run('UPDATE links SET name = ? WHERE discord_id = ?', name, link.discord_id);
+      if (name === link.name && !link.pending_player_uuid) return link;
+      this.store.run('UPDATE links SET name = ?, pending_player_uuid = NULL WHERE discord_id = ?', name, link.discord_id);
       return this.store.link(link.discord_id);
     }
 
@@ -173,7 +218,7 @@ export class Access {
     this.store.transaction(() => {
       this.store.run(`INSERT INTO reservations (player_uuid, discord_id) VALUES (?,?)
         ON CONFLICT(discord_id) DO UPDATE SET player_uuid = excluded.player_uuid`, profileId, link.discord_id);
-      this.store.run('UPDATE links SET player_uuid = ?, name = ?, synced = 0 WHERE discord_id = ?',
+      this.store.run('UPDATE links SET player_uuid = ?, pending_player_uuid = NULL, name = ?, synced = 0 WHERE discord_id = ?',
         profileId, name, link.discord_id);
       this.store.audit('profile_uuid_updated', null, link.discord_id, `${link.player_uuid} → ${profileId}`);
     });
