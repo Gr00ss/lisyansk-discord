@@ -85,8 +85,7 @@ export class Minecrauth {
   }
 
   async claim(id, setupUpdatedAt) {
-    const account = await this.user(id);
-    if (!account || account.blocked || account.is_admin) throw new Error('Учётные данные Minecrauth недоступны.');
+    const account = await this.passwordAccount(id);
     // Minecrauth exposes a flag for the separate game password, but only timestamps for the account password.
     const updatedAt = Date.parse(account.updated_at);
     const createdAt = Date.parse(account.created_at);
@@ -96,14 +95,30 @@ export class Minecrauth {
       : Number.isFinite(updatedAt) && account.updated_at === setupUpdatedAt;
     if (account.game_password_set || !unchanged) return null;
 
-    const { resetUrl, expiresInSeconds } = await this.request('POST', this.userPath(id, '/reset-token'));
+    return this.passwordLink(account);
+  }
+
+  async resetPassword(id) {
+    return this.passwordLink(await this.passwordAccount(id));
+  }
+
+  async passwordAccount(id) {
+    const account = await this.user(id);
+    if (!account || account.id !== id || account.blocked || account.is_admin) {
+      throw new Error('Учётные данные Minecrauth недоступны.');
+    }
+    return account;
+  }
+
+  async passwordLink(account) {
+    const { resetUrl, expiresInSeconds } = await this.request('POST', this.userPath(account.id, '/reset-token'));
     const url = new URL(resetUrl);
-    if (url.origin !== this.publicUrl || !url.searchParams.has('token')) {
+    if (url.origin !== this.publicUrl || url.username || url.password || !url.searchParams.get('token')) {
       throw new Error('Minecrauth вернул ссылку восстановления с неожиданным адресом.');
     }
     const expiresAt = Number.isSafeInteger(expiresInSeconds) && expiresInSeconds > 0
       ? Math.floor(Date.now() / 1000) + expiresInSeconds
       : null;
-    return { email: account.email, url: url.href, expiresAt };
+    return { email: account.email, url: url.href, expiresAt, hasGamePassword: account.game_password_set };
   }
 }

@@ -31,6 +31,7 @@ const noMentions = { parse: [] };
 const reported = new Map();
 const healthFile = join(tmpdir(), 'lisyansk-bot-ready');
 const auditTitles = {
+  bot_started: 'Бот запущен',
   approve_requested: 'Анкета одобрена',
   staff_link_requested: 'Запрошена привязка администратора',
   profile_verified: 'Игровой профиль подтверждён',
@@ -38,6 +39,7 @@ const auditTitles = {
   credentials_dm: 'Данные для входа отправлены в ЛС',
   credentials_dm_closed: 'ЛС закрыты',
   credentials_renewed: 'Обновлена ссылка для установки пароля',
+  password_reset_requested: 'Запрошено восстановление пароля',
   deleted_account_recovery: 'Восстановление удалённого аккаунта',
   missing_profile_restored: 'Игровой профиль восстановлен с прежним UUID',
   operator_synced: 'Изменены права оператора',
@@ -207,29 +209,35 @@ async function deliverAudit() {
     LEFT JOIN links ON links.discord_id = audit.target_id
     WHERE audit.delivered = 0 ORDER BY audit.id LIMIT 25`);
   if (!items.length) return;
-  const channel = await guild.channels.fetch(STAFF_LOG_CHANNEL_ID);
+  let channel;
+  try {
+    channel = await guild.channels.fetch(STAFF_LOG_CHANNEL_ID);
+  } catch (error) {
+    throw new Error(`Не удалось открыть канал ${STAFF_LOG_CHANNEL_ID}. ${safeError(error)}`);
+  }
   if (!channel?.isSendable()) throw new Error('Канал журнала недоступен для отправки сообщений.');
 
   for (const item of items) {
     const target = /^\d{17,20}$/.test(item.target_id) ? `<@${item.target_id}>` : escapeMarkdown(item.target_id);
-    const description = [`**Кого или чего касается:** ${target}`];
+    const description = [`**${auditTitles[item.action] ?? 'Действие бота'}** · <t:${Math.floor(item.time_ms / 1000)}:f> · #${item.id}`,
+      `**${target.startsWith('<@') ? 'Участник' : 'Компонент'}:** ${target}`];
     if (item.name) description.push(`**Ник Minecraft:** \`${item.name}\``);
     if (item.actor_id) description.push(`**Модератор:** <@${item.actor_id}>`);
     if (item.reason) description.push(`**Подробности:** ${escapeMarkdown(item.reason.slice(0, 500))}`);
-    await channel.send({
-      embeds: [{
-        title: auditTitles[item.action] ?? 'Действие бота',
-        description: description.join('\n'),
-        color: item.action === 'sync_error' ? 0xc74646 : 0x419273,
-        timestamp: new Date(item.time_ms).toISOString(),
-        footer: { text: `Запись #${item.id}` },
-      }],
-      allowedMentions: noMentions,
-      nonce: `audit-${item.id}`,
-      enforceNonce: true,
-    });
+    try {
+      await channel.send({
+        content: description.join('\n'),
+        allowedMentions: noMentions,
+        flags: MessageFlags.SuppressEmbeds,
+        nonce: `audit-${item.id}`,
+        enforceNonce: true,
+      });
+    } catch (error) {
+      throw new Error(`Не удалось отправить запись #${item.id} в канал ${STAFF_LOG_CHANNEL_ID}. ${safeError(error)}`);
+    }
     store.run('UPDATE audit SET delivered = 1 WHERE id = ?', item.id);
   }
+  return items.length;
 }
 
 const slash = (name, description) => new SlashCommandBuilder().setName(name).setDescription(description);
@@ -240,6 +248,7 @@ const targetIdOption = command => command.addStringOption(option =>
 const reasonOption = (command, required = false) => command.addStringOption(option =>
   option.setName('причина').setDescription('Причина для журнала модерации').setMaxLength(300).setRequired(required));
 const credentialsCommand = slash('credentials', 'Обновить ссылку для установки пароля');
+const resetPasswordCommand = slash('resetpassword', 'Получить ссылку для изменения пароля');
 const commands = [
   targetOption(slash('approve', 'Одобрить анкету игрока для основного сервера')).addStringOption(option =>
     option.setName('логин').setDescription('Игровой ник Minecraft на латинице')
@@ -279,9 +288,10 @@ function targetId(interaction) {
 }
 
 async function handle(interaction) {
-  const credentialsInDm = interaction.context === InteractionContextType.BotDM &&
-    interaction.isChatInputCommand() && interaction.commandName === 'credentials';
-  if (!guild || (interaction.guildId !== settings.guildId && !credentialsInDm)) return;
+  const botDm = interaction.guildId === null && interaction.context === InteractionContextType.BotDM;
+  const privatePasswordCommand = interaction.isChatInputCommand() &&
+    ['credentials', 'resetpassword'].includes(interaction.commandName) && botDm;
+  if (!guild || (interaction.guildId !== settings.guildId && !privatePasswordCommand)) return;
   if (interaction.isButton() && interaction.customId.startsWith('approve-details:')) {
     const [, threadId, id, initiator, name] = interaction.customId.split(':');
     if (!isStaff(interaction.member) || initiator !== interaction.user.id || !threadId) {
@@ -293,6 +303,7 @@ async function handle(interaction) {
   if (!interaction.isChatInputCommand() && !interaction.isModalSubmit()) return;
   if (interaction.isModalSubmit() && !interaction.customId.startsWith('bind:')) return;
   const command = interaction.commandName;
+  if (command === 'resetpassword' && !botDm) throw new InputError('Запустите /resetpassword в личных сообщениях бота.');
   if (command === 'link-staff') {
     if (!isStaff(interaction.member)) throw new InputError('Команда доступна администрации проекта.');
     const id = interaction.options.getUser('игрок', true).id;
@@ -302,17 +313,35 @@ async function handle(interaction) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   return serialized(async () => {
     const actor = await member(interaction.user.id);
-    if (command === 'credentials') {
+    if (command === 'credentials' || command === 'resetpassword') {
       const link = store.link(interaction.user.id);
       const staff = isStaff(actor);
-      if (!actor || !link || store.ban(actor.id) || link.state !== 'active' || (!staff && link.scope !== 'main')) {
+      if (!actor || !link?.account_id || store.ban(actor.id) || link.state !== 'active' || (!staff && link.scope !== 'main')) {
         throw new InputError('Данные для входа доступны владельцу активного игрового аккаунта.');
-      }
-      if (!link.synced || (!staff && !actor.roles.cache.has(PLAYER_ROLE))) {
-        throw new InputError('Аккаунт привязан, но выдача игрового доступа ещё не подтверждена.');
       }
       if (link.read_only_account) {
         throw new InputError('Для этого профиля используй существующие данные входа Minecrauth.');
+      }
+      const missingPlayerRole = !staff && !actor.roles.cache.has(PLAYER_ROLE);
+      if (command === 'resetpassword') {
+        if (link.role_granted && missingPlayerRole) {
+          throw new InputError('Данные для входа доступны владельцу активного игрового аккаунта.');
+        }
+        const reset = await auth.resetPassword(link.account_id);
+        const expiry = reset.expiresAt ? ` (до <t:${reset.expiresAt}:f>)` : '';
+        const gamePasswordNote = reset.hasGamePassword
+          ? '\nЕсли используете отдельный игровой пароль, поменяйте его в настройках Minecrauth после входа.'
+          : '';
+        await interaction.editReply({
+          content: `Одноразовая ссылка для изменения пароля${expiry}: <${reset.url}>${gamePasswordNote}`,
+          allowedMentions: noMentions,
+          flags: MessageFlags.SuppressEmbeds,
+        });
+        store.audit('password_reset_requested', null, link.discord_id);
+        return;
+      }
+      if (!link.synced || missingPlayerRole) {
+        throw new InputError('Аккаунт привязан, но выдача игрового доступа ещё не подтверждена.');
       }
       const message = await credentials(link, true);
       if (!message) throw new InputError('Вы уже задали пароль. Используйте его для входа в лаунчер.');
@@ -418,9 +447,10 @@ client.once(Events.ClientReady, async () => {
   try {
     guild = await client.guilds.fetch(settings.guildId);
     await auth.users();
-    await client.application.commands.create(credentialsCommand
-      .setContexts(InteractionContextType.BotDM)
-      .setIntegrationTypes(ApplicationIntegrationType.GuildInstall));
+    for (const command of [credentialsCommand, resetPasswordCommand]) {
+      await client.application.commands.create(command.setContexts(InteractionContextType.BotDM)
+        .setIntegrationTypes(ApplicationIntegrationType.GuildInstall));
+    }
     await guild.commands.set(commands);
     console.log('Команды Discord зарегистрированы.');
     const heartbeat = async () => {
@@ -440,10 +470,15 @@ client.once(Events.ClientReady, async () => {
       }
     };
     void tick();
+    store.audit('bot_started', null, 'Lisyansk AUTH');
     let lastAuditError;
+    let auditConfirmed = false;
     const auditTick = async () => {
       try {
-        await deliverAudit();
+        if (await deliverAudit() && !auditConfirmed) {
+          console.log(`Журнал Discord: сообщения доставлены в канал ${STAFF_LOG_CHANNEL_ID}.`);
+          auditConfirmed = true;
+        }
         lastAuditError = undefined;
       } catch (error) {
         const reason = safeError(error);

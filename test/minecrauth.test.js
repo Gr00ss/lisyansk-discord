@@ -103,3 +103,29 @@ test('credentials do not issue a reset link after setup or for an adopted accoun
   auth.user = async () => unchanged;
   assert.equal(await auth.claim('existing', ''), null);
 });
+
+test('password recovery issues a link after setup and identifies a separate game password', async () => {
+  const auth = provider();
+  auth.publicUrl = 'https://auth.example.invalid';
+  auth.user = async () => ({ id: 'existing', email, game_password_set: true, updated_at: '2026-12-20T05:02:00Z' });
+  const resetUrl = `${auth.publicUrl}/reset?token=fixture`;
+  auth.request = async (method, path) => {
+    assert.deepEqual([method, path], ['POST', '/admin/users/existing/reset-token']);
+    return { resetUrl };
+  };
+
+  assert.equal(await auth.claim('existing', setupUpdatedAt), null);
+  assert.deepEqual(await auth.resetPassword('existing'), {
+    email, url: resetUrl, expiresAt: null, hasGamePassword: true,
+  });
+});
+
+test('password recovery rejects missing, mismatched, blocked, and privileged accounts', async () => {
+  const auth = provider();
+  auth.request = async () => assert.fail('A reset token must not be issued for this account');
+
+  for (const account of [null, { id: 'other' }, { id: 'existing', blocked: true }, { id: 'existing', is_admin: true }]) {
+    auth.user = async () => account;
+    await assert.rejects(auth.resetPassword('existing'), /недоступны/);
+  }
+});
