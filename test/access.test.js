@@ -44,7 +44,8 @@ function fixture(profiles = [{ uuid: old, aliases: ['first'] }]) {
     member: target, actor: 'admin', threadId: 'thread', name: 'first',
     selectedUuid: null, accountId: null, scope: 'main', ...options,
   });
-  return { store, target, roles, mainEntries, testEntries, auth, access, approve };
+  return { store, target, roles, mainEntries, testEntries, auth, access, approve,
+    removePlayer: name => gameProfiles.delete(name) };
 }
 
 test('migration preserves aliases and records malformed historical rows for review', () => {
@@ -191,6 +192,40 @@ test('approval recreates a deleted Minecrauth account without changing the saved
   assert.equal(f.roles.has(PLAYER_ROLE), true);
   assert.deepEqual([...f.mainEntries], [old]);
   assert.equal(f.store.get("SELECT count(*) AS total FROM audit WHERE action = 'deleted_account_recovery'").total, 1);
+});
+
+for (const scope of ['main', 'staff']) {
+  test(`approval restores a missing player profile from a ${scope} link in the same account`, async () => {
+    const f = fixture();
+    f.roles.set(STAFF_ROLES[0], true);
+    await f.approve({ scope, threadId: scope === 'staff' ? null : 'thread' });
+    await f.access.sync(f.target.id, f.target);
+    assert.ok(f.removePlayer('first'));
+    f.auth.getOrCreateUser = () => assert.fail('Restoration must keep the original account');
+    f.access.discord.sendCredentials = () => assert.fail('Restoration must not issue credentials again');
+
+    await f.approve();
+    await f.access.sync(f.target.id, f.target);
+    const link = f.store.link(f.target.id);
+    assert.equal(link.scope, 'main');
+    assert.equal(link.account_id, 'account');
+    assert.equal(link.player_uuid, old);
+    assert.deepEqual(await f.auth.players('account'), [{ name: 'first', uuid: old }]);
+    assert.deepEqual([...f.mainEntries], [old]);
+    assert.equal(f.store.get("SELECT actor_id FROM audit WHERE action = 'missing_profile_restored'").actor_id, 'admin');
+  });
+}
+
+test('approval refuses to restore an empty account when Minecrauth already resolves the name', async () => {
+  const f = fixture();
+  await f.approve();
+  await f.access.sync(f.target.id, f.target);
+  assert.ok(f.removePlayer('first'));
+  f.auth.lookup = async () => ({ name: 'first', id: alternate });
+  f.auth.addPlayer = () => assert.fail('Restoration must not claim an occupied name');
+
+  await assert.rejects(f.approve(), /Ник уже занят/);
+  assert.equal(f.store.link(f.target.id).player_uuid, old);
 });
 
 test('approval leaves existing links intact if Minecrauth is unavailable or access was revoked', async () => {

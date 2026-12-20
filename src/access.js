@@ -27,7 +27,10 @@ export class Access {
             (accountId && accountId !== existing.account_id)) {
           throw new InputError('Укажите подтверждённый игровой профиль этого участника.');
         }
-        await this.auth.verify(existing.name, existing.player_uuid);
+        const account = await this.auth.user(existing.account_id);
+        if (!await this.restoreMissingProfile(existing, account, actor)) {
+          await this.auth.verify(existing.name, existing.player_uuid);
+        }
         this.store.transaction(() => {
           this.store.run("UPDATE links SET scope = 'main', thread_id = ?, synced = 0 WHERE discord_id = ?",
             threadId, id);
@@ -97,9 +100,13 @@ export class Access {
       throw new InputError('У заявки уже закреплены ник и UUID. Используйте данные исходного игрового профиля.');
     }
 
-    const accountMissing = link.account_id && !link.read_only_account &&
-      await this.auth.user(link.account_id) === null;
+    const account = link.account_id && !link.read_only_account ? await this.auth.user(link.account_id) : undefined;
+    const accountMissing = account === null;
     if (link.state === 'active' && !accountMissing) {
+      if (accountId && accountId !== link.account_id) {
+        throw new InputError('К заявке уже привязан другой аккаунт Minecrauth.');
+      }
+      if (await this.restoreMissingProfile(link, account, actor)) return;
       throw new InputError('У участника уже есть действующая привязка.');
     }
     if (link.account_id && !accountMissing) {
@@ -123,6 +130,21 @@ export class Access {
         Number(Boolean(adoption?.account.is_admin)), link.discord_id);
       if (accountMissing) this.store.audit('deleted_account_recovery', actor, link.discord_id);
     });
+  }
+
+  async restoreMissingProfile(link, account, actor) {
+    if (!account || account.id !== link.account_id || account.blocked || account.is_admin || link.read_only_account) {
+      return false;
+    }
+    if ((await this.auth.players(account.id)).length) return false;
+    if (await this.auth.lookup(link.name)) {
+      throw new InputError('Ник уже занят в Minecrauth. Проверьте владельца игрового профиля перед восстановлением.');
+    }
+
+    await this.auth.addPlayer(account.id, link.name, link.player_uuid);
+    await this.auth.verify(link.name, link.player_uuid);
+    this.store.audit('missing_profile_restored', actor, link.discord_id, `UUID ${link.player_uuid}`);
+    return true;
   }
 
   async checkAdoption(id, name, profileId, scope) {

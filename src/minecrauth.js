@@ -70,7 +70,8 @@ export class Minecrauth {
 
   async verify(name, expectedId) {
     const profile = await this.lookup(name);
-    if (!profile || uuid(profile.id) !== expectedId) {
+    if (!profile) throw new Error('Minecrauth не нашёл игровой профиль по нику.');
+    if (uuid(profile.id) !== expectedId) {
       throw new Error('Minecrauth вернул другой UUID игрового профиля.');
     }
   }

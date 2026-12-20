@@ -39,6 +39,7 @@ const auditTitles = {
   credentials_dm_closed: 'ЛС закрыты',
   credentials_renewed: 'Обновлена ссылка для установки пароля',
   deleted_account_recovery: 'Восстановление удалённого аккаунта',
+  missing_profile_restored: 'Игровой профиль восстановлен с прежним UUID',
   operator_synced: 'Изменены права оператора',
   suspend: 'Временный отзыв доступа',
   revoke: 'Доступ отозван',
