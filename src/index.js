@@ -219,6 +219,7 @@ const reasonOption = (command, required = false) => command.addStringOption(opti
   option.setName('причина').setDescription('Причина для журнала модерации').setMaxLength(300).setRequired(required));
 const credentialsCommand = slash('credentials', 'Обновить ссылку для установки пароля');
 const resetPasswordCommand = slash('resetpassword', 'Получить ссылку для изменения пароля');
+const helpCommand = slash('help', 'Показать команды бота и примеры использования');
 const commands = [
   targetOption(slash('approve', 'Одобрить анкету игрока для основного сервера')).addStringOption(option =>
     option.setName('логин').setDescription('Игровой ник Minecraft на латинице')
@@ -231,7 +232,31 @@ const commands = [
   targetIdOption(targetOption(reasonOption(slash('ban', 'Заблокировать аккаунт на проекте'), true), false)),
   targetIdOption(targetOption(reasonOption(slash('unban', 'Снять бан проекта')), false)),
   credentialsCommand.toJSON(),
+  helpCommand.toJSON(),
 ];
+
+function commandHelp(staff) {
+  const lines = [
+    '**Команды игрока**',
+    '`/help` — показать эту справку.',
+    '`/credentials` — получить новую ссылку для первой установки пароля после одобрения анкеты. Откройте личку бота или вызовите команду на сервере Discord.',
+    '`/resetpassword` — заменить уже установленный пароль Minecrauth по одноразовой ссылке. Вызовите в личке бота.',
+    '',
+    `Для получения доступа создайте анкету в <#${FORUM_ID}> и укажите точный ник Minecraft с учётом регистра.`,
+  ];
+  if (staff) lines.push(
+    '',
+    '**Команды администрации на сервере Discord**',
+    '`/approve игрок:@Игрок логин:Player_123` — одобрить анкету и выдать доступ. Если у игрока несколько анкет, запустите команду в нужной публикации.',
+    '`/changeuuid игрок:@Игрок uuid:12345678-1234-4234-8234-1234567890ab` — исправить UUID игрового профиля в Minecrauth.',
+    '`/revoke игрок:@Игрок дни:7 причина:Нарушение правил` — отозвать доступ к основному серверу. Без `дни` отзыв бессрочный. Причина необязательна.',
+    '`/restore игрок:@Игрок` — вернуть доступ после `/revoke`.',
+    '`/ban игрок:@Игрок причина:Нарушение правил` — заблокировать аккаунт на проекте. Причина обязательна.',
+    '`/unban игрок:@Игрок` — снять бан проекта.',
+    'Для `/ban` и `/unban` можно указать `discord-id` вместо выбора игрока, например если он вышел с сервера.',
+  );
+  return lines.join('\n');
+}
 
 function accountModal(interaction, id, name, threadId) {
   return new ModalBuilder()
@@ -253,9 +278,9 @@ function targetId(interaction) {
 
 async function handle(interaction) {
   const botDm = interaction.guildId === null && interaction.context === InteractionContextType.BotDM;
-  const privatePasswordCommand = interaction.isChatInputCommand() &&
-    ['credentials', 'resetpassword'].includes(interaction.commandName) && botDm;
-  if (!guild || (interaction.guildId !== settings.guildId && !privatePasswordCommand)) return;
+  const privateCommand = botDm && interaction.isChatInputCommand() &&
+    ['credentials', 'resetpassword', 'help'].includes(interaction.commandName);
+  if (!guild || (interaction.guildId !== settings.guildId && !privateCommand)) return;
   if (interaction.isButton() && interaction.customId.startsWith('approve-details:')) {
     const [, threadId, id, initiator, name] = interaction.customId.split(':');
     if (!isStaff(interaction.member) || initiator !== interaction.user.id || !threadId) {
@@ -269,6 +294,11 @@ async function handle(interaction) {
   const command = interaction.commandName;
   if (command === 'resetpassword' && !botDm) throw new InputError('Запустите /resetpassword в личных сообщениях бота.');
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  if (command === 'help') {
+    const actor = await member(interaction.user.id);
+    await interaction.editReply({ content: commandHelp(isStaff(actor)), allowedMentions: noMentions });
+    return;
+  }
   return serialized(async () => {
     const actor = await member(interaction.user.id);
     if (command === 'credentials' || command === 'resetpassword') {
@@ -411,7 +441,7 @@ client.once(Events.ClientReady, async () => {
   try {
     guild = await client.guilds.fetch(settings.guildId);
     await auth.users();
-    for (const command of [credentialsCommand, resetPasswordCommand]) {
+    for (const command of [credentialsCommand, resetPasswordCommand, helpCommand]) {
       await client.application.commands.create(command.setContexts(InteractionContextType.BotDM)
         .setIntegrationTypes(ApplicationIntegrationType.GuildInstall));
     }
