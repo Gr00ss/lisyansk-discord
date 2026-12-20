@@ -87,6 +87,40 @@ test('an existing Minecrauth profile requires explicit account confirmation', as
   assert.equal(f.store.link(f.target.id).player_uuid, old);
 });
 
+test('a failed forum notification does not block credentials after access is granted', async () => {
+  const f = fixture();
+  let delivered = 0;
+  f.access.discord.sendCredentials = async () => { delivered++; };
+  f.access.discord.approved = async () => { throw new Error('Discord embed not permitted'); };
+
+  await f.approve();
+  await assert.rejects(f.access.sync(f.target.id, f.target), /Discord embed not permitted/);
+  let link = f.store.link(f.target.id);
+  assert.equal(link.synced, 1);
+  assert.equal(link.approval_notice_pending, 1);
+  assert.equal(link.dm_pending, 0);
+  assert.equal(delivered, 1);
+  assert.equal(f.roles.has(PLAYER_ROLE), true);
+
+  f.access.discord.approved = async () => {};
+  await f.access.sync(f.target.id, f.target);
+  link = f.store.link(f.target.id);
+  assert.equal(link.approval_notice_pending, 0);
+  assert.equal(delivered, 1);
+});
+
+test('unconfirmed whitelist access still blocks the delivery of credentials', async () => {
+  const f = fixture();
+  f.access.main.change = async () => { throw new Error('RCON unavailable'); };
+  f.access.discord.sendCredentials = async () => assert.fail('Access has not been granted');
+  await f.approve();
+  await assert.rejects(f.access.sync(f.target.id, f.target), /RCON unavailable/);
+  const link = f.store.link(f.target.id);
+  assert.equal(link.state, 'active');
+  assert.equal(link.synced, 0);
+  assert.equal(link.dm_pending, 1);
+});
+
 test('an arbitrary existing Minecrauth account cannot be adopted or later purged', async () => {
   const f = fixture();
   await f.auth.getOrCreateUser();

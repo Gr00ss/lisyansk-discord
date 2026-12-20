@@ -79,8 +79,15 @@ async function credentials(link) {
 const discord = {
   async playerRole(target, enabled) {
     if (!target || target.roles.cache.has(PLAYER_ROLE) === enabled) return;
-    if (enabled) await target.roles.add(PLAYER_ROLE);
-    else await target.roles.remove(PLAYER_ROLE);
+    try {
+      if (enabled) await target.roles.add(PLAYER_ROLE);
+      else await target.roles.remove(PLAYER_ROLE);
+    } catch (error) {
+      if ([50001, 50013].includes(error.code)) {
+        throw new InputError('Discord отклонил изменение роли «Игрок Лисянска». Проверьте право «Управлять ролями» и порядок ролей.');
+      }
+      throw error;
+    }
   },
   async sendCredentials(target, link) {
     const message = await credentials(link);
@@ -251,9 +258,12 @@ async function handle(interaction) {
     const actor = await member(interaction.user.id);
     if (command === 'credentials') {
       const link = store.link(interaction.user.id);
-      if (!actor || !link || !link.synced || store.ban(actor.id) || link.state !== 'active' ||
-          (!isStaff(actor) && (link.scope !== 'main' || !actor.roles.cache.has(PLAYER_ROLE)))) {
+      const staff = isStaff(actor);
+      if (!actor || !link || store.ban(actor.id) || link.state !== 'active' || (!staff && link.scope !== 'main')) {
         throw new InputError('Данные для входа доступны владельцу активного игрового аккаунта.');
+      }
+      if (!link.synced || (!staff && !actor.roles.cache.has(PLAYER_ROLE))) {
+        throw new InputError('Аккаунт привязан, но выдача игрового доступа ещё не подтверждена.');
       }
       if (link.read_only_account) {
         throw new InputError('Для этого профиля используй существующие данные входа Minecrauth.');
@@ -294,8 +304,10 @@ async function handle(interaction) {
       }
       await sync(id, target);
       const serverEnabled = scope === 'main' ? main : test;
-      const result = store.link(id)?.synced ? 'Доступ подтверждён.' :
-        serverEnabled ? 'Заявка сохранена. Проверьте журнал синхронизации, если доступ ещё не выдан.' :
+      const link = store.link(id);
+      const reason = reported.get(id) ?? reported.get(serverEnabled?.label);
+      const result = link?.synced ? 'Доступ подтверждён.' :
+        serverEnabled ? `Заявка сохранена. ${link?.state === 'provisioning' ? 'Проверка игрового профиля' : 'Выдача доступа'} ещё не завершена.${reason ? ` ${reason}` : ''}` :
           'Заявка сохранена. Роль и допуск будут выданы после включения синхронизации сервера.';
       await interaction.editReply(result);
       return;

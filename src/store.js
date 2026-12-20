@@ -19,6 +19,7 @@ export class Store {
         until_ms INTEGER,
         role_granted INTEGER NOT NULL DEFAULT 0,
         synced INTEGER NOT NULL DEFAULT 0,
+        approval_notice_pending INTEGER NOT NULL DEFAULT 0,
         dm_pending INTEGER NOT NULL DEFAULT 0,
         read_only_account INTEGER NOT NULL DEFAULT 0
       ) STRICT;
@@ -49,8 +50,12 @@ export class Store {
         delivered INTEGER NOT NULL DEFAULT 0
       ) STRICT;
     `);
-    if (!this.all('PRAGMA table_info(links)').some(column => column.name === 'read_only_account')) {
+    const linkColumns = new Set(this.all('PRAGMA table_info(links)').map(column => column.name));
+    if (!linkColumns.has('read_only_account')) {
       this.db.exec('ALTER TABLE links ADD COLUMN read_only_account INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!linkColumns.has('approval_notice_pending')) {
+      this.db.exec('ALTER TABLE links ADD COLUMN approval_notice_pending INTEGER NOT NULL DEFAULT 0');
     }
   }
 

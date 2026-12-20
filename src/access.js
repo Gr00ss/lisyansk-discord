@@ -371,16 +371,28 @@ export class Access {
     }
     if (operatorError) throw operatorError;
     if (wantsProfile && !profileReady) throw new Error('Подтверждённый игровой профиль Minecrauth недоступен.');
-    if (allowed && !link.synced) {
-      await this.discord.approved(link);
+    if (!allowed) return;
+    if (!link.synced) {
       this.store.transaction(() => {
-        this.store.run('UPDATE links SET synced = 1 WHERE discord_id = ?', id);
+        this.store.run('UPDATE links SET synced = 1, approval_notice_pending = ? WHERE discord_id = ?',
+          Number(Boolean(link.thread_id)), id);
         this.store.audit('access_synced', null, id);
       });
+      link = this.store.link(id);
     }
-    if (allowed && link.dm_pending && member && !link.read_only_account) {
-      await this.discord.sendCredentials(member, link);
-      this.store.run('UPDATE links SET dm_pending = 0 WHERE discord_id = ?', id);
+
+    const notifications = [];
+    if (link.approval_notice_pending) {
+      notifications.push(this.discord.approved(link).then(() => {
+        this.store.run('UPDATE links SET approval_notice_pending = 0 WHERE discord_id = ?', id);
+      }));
     }
+    if (link.dm_pending && member && !link.read_only_account) {
+      notifications.push(this.discord.sendCredentials(member, link).then(() => {
+        this.store.run('UPDATE links SET dm_pending = 0 WHERE discord_id = ?', id);
+      }));
+    }
+    const failure = (await Promise.allSettled(notifications)).find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
   }
 }
