@@ -90,7 +90,7 @@ test('a UUID corrected in Minecrauth replaces the managed OP and whitelist entri
   assert.equal(f.store.get('SELECT player_uuid FROM reservations WHERE discord_id = ?', f.target.id).player_uuid, alternate);
   assert.deepEqual([...f.mainEntries], [alternate]);
   assert.deepEqual([...f.testEntries], [alternate]);
-  assert.deepEqual(operatorCalls, [[old, 2], [old, 0], [alternate, 2]].flatMap(([id, level]) =>
+  assert.deepEqual(operatorCalls, [[old, 4], [old, 0], [alternate, 4]].flatMap(([id, level]) =>
     ['MAIN', 'TEST'].map(label => [label, id, level])));
 });
 
@@ -455,7 +455,7 @@ test('approval on the main server rejects a Minecrauth administrator account', a
   assert.equal(f.store.link(f.target.id), undefined);
 });
 
-test('operator levels follow staff roles on both servers and revoke by stored UUID', async () => {
+test('either staff role grants level 4 on both servers and removing both revokes by stored UUID', async () => {
   const f = fixture();
   const calls = [];
   for (const [label, server] of [['MAIN', f.access.main], ['TEST', f.access.test]]) {
@@ -467,15 +467,18 @@ test('operator levels follow staff roles on both servers and revoke by stored UU
   }
   f.roles.set(STAFF_ROLES[0], true);
   f.legacyStaffLink();
+  for (const label of ['MAIN', 'TEST']) {
+    f.store.run('INSERT INTO managed_operators (server, player_uuid, applied_level) VALUES (?, ?, 2)', label, old);
+  }
   await f.access.sync(f.target.id, f.target);
   f.roles.set(STAFF_ROLES[1], true);
   await f.access.sync(f.target.id, f.target);
-  f.roles.delete(STAFF_ROLES[1]);
+  f.roles.delete(STAFF_ROLES[0]);
   await f.access.sync(f.target.id, f.target);
   f.roles.clear();
   await f.access.sync(f.target.id, f.target);
   await f.access.sync(f.target.id, f.target);
-  assert.deepEqual(calls, [2, 4, 2, 0].flatMap(level => [
+  assert.deepEqual(calls, [4, 4, 4, 0].flatMap(level => [
     ['MAIN', old, level],
     ['TEST', old, level],
   ]));

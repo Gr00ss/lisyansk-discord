@@ -38,10 +38,9 @@ export function password() {
 }
 
 export function isStaff(member) {
-  return operatorLevel(member) > 0;
+  return STAFF_ROLES.some(role => member?.roles.cache.has(role));
 }
 
 export function operatorLevel(member) {
-  if (member?.roles.cache.has(STAFF_ROLES[1])) return 4;
-  return member?.roles.cache.has(STAFF_ROLES[0]) ? 2 : 0;
+  return isStaff(member) ? 4 : 0;
 }
